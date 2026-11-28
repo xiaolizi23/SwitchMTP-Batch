@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.36 — 2026-11-29
+
+### 修复
+
+- **批量窗口左栏默认加宽**。1.7.35 放开右栏详情宽度上限后，默认分栏被 SwiftUI 分到
+  右栏上限 420pt，左栏反而比旧版更窄（559pt）。现在首次打开时把右栏固定在理想宽度
+  330pt，剩余宽度全给清单左栏：默认 980pt 工作区下左栏约 649pt，比旧版的 589pt 更宽。
+  拖拽限位不变（左栏 ≥420pt，右栏 300–420pt）。
+
 ## 1.7.35 — 2026-11-29
 
 ### 调整

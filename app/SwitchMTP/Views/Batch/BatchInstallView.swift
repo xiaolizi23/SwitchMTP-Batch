@@ -79,10 +79,12 @@ struct BatchInstallSheet: View {
             Divider()
             HSplitView {
                 leftColumn
-                    .frame(minWidth: WindowMetrics.splitListMinWidth)
+                    .frame(minWidth: WindowMetrics.splitListMinWidth,
+                           idealWidth: WindowMetrics.splitListIdealWidth)
                     .background(SplitConstraintsBridge(
                         listMinWidth: WindowMetrics.splitListMinWidth,
                         detailMinWidth: WindowMetrics.splitDetailMinWidth,
+                        detailIdealWidth: WindowMetrics.splitDetailIdealWidth,
                         detailMaxWidth: WindowMetrics.splitDetailMaxWidth))
                 detailColumn
                     .frame(minWidth: WindowMetrics.splitDetailMinWidth,
@@ -1567,7 +1569,8 @@ struct BatchInstallSheet: View {
 // MARK: - Split view constraints bridge
 
 /// Pins the workspace's two split columns to their min/max widths while the
-/// divider is dragged.
+/// divider is dragged, and sets the first-open position so the list gets the
+/// lion's share.
 ///
 /// SwiftUI's `.frame(minWidth:)` on a split child whose content is a ScrollView
 /// does not reliably become the divider's drag floor: the splitter can be
@@ -1580,11 +1583,13 @@ struct BatchInstallSheet: View {
 private struct SplitConstraintsBridge: NSViewRepresentable {
     let listMinWidth: CGFloat
     let detailMinWidth: CGFloat
+    let detailIdealWidth: CGFloat
     let detailMaxWidth: CGFloat
 
     func makeCoordinator() -> Coordinator {
         Coordinator(listMinWidth: listMinWidth,
                     detailMinWidth: detailMinWidth,
+                    detailIdealWidth: detailIdealWidth,
                     detailMaxWidth: detailMaxWidth)
     }
 
@@ -1602,11 +1607,15 @@ private struct SplitConstraintsBridge: NSViewRepresentable {
     final class Coordinator: NSObject {
         private let listMinWidth: CGFloat
         private let detailMinWidth: CGFloat
+        private let detailIdealWidth: CGFloat
         private let detailMaxWidth: CGFloat
+        private var didSetInitialSplit = false
 
-        init(listMinWidth: CGFloat, detailMinWidth: CGFloat, detailMaxWidth: CGFloat) {
+        init(listMinWidth: CGFloat, detailMinWidth: CGFloat,
+             detailIdealWidth: CGFloat, detailMaxWidth: CGFloat) {
             self.listMinWidth = listMinWidth
             self.detailMinWidth = detailMinWidth
+            self.detailIdealWidth = detailIdealWidth
             self.detailMaxWidth = detailMaxWidth
         }
 
@@ -1622,7 +1631,31 @@ private struct SplitConstraintsBridge: NSViewRepresentable {
                 list.maximumThickness = NSSplitViewItem.unspecifiedDimension
                 detail.minimumThickness = self.detailMinWidth
                 detail.maximumThickness = self.detailMaxWidth
+                self.applyInitialSplitPosition(split: split)
             }
+        }
+
+        /// First-open split: pin the detail pane to its ideal width and leave
+        /// everything else to the list. SwiftUI's HSplitView otherwise sizes
+        /// the detail child to its maximum, squeezing the list on the default
+        /// workspace. Runs once per workspace window; afterwards the divider
+        /// is free for the user to drag.
+        private func applyInitialSplitPosition(split: NSSplitView) {
+            guard !didSetInitialSplit else { return }
+            func apply() {
+                guard split.frame.width > 0 else {
+                    DispatchQueue.main.async { apply() }
+                    return
+                }
+                let divider = split.dividerThickness
+                let detailWidth = min(detailMaxWidth,
+                                      max(detailMinWidth, detailIdealWidth))
+                let listWidth = max(listMinWidth,
+                                    split.frame.width - divider - detailWidth)
+                split.setPosition(listWidth, ofDividerAt: 0)
+                didSetInitialSplit = true
+            }
+            DispatchQueue.main.async { apply() }
         }
     }
 }

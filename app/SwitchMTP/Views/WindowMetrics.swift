@@ -68,6 +68,13 @@ enum WindowMetrics {
     /// below it the fixed row chrome starts clipping the expand/collapse arrow.
     static let splitListMinWidth: CGFloat = 420
 
+    /// The list column's preferred width on first open. The list is where the
+    /// actual selection work happens, so it gets whatever the detail pane does
+    /// not take; 640 keeps title, Title ID, count, size and badge on one line
+    /// in the 980pt default workspace, and stays ahead of the pre-1.7.35
+    /// default (~589pt).
+    static let splitListIdealWidth: CGFloat = 640
+
     /// Detail pane width range. 300 still fits the cover + summary overview;
     /// 420 keeps the deep-check NCA list from wrapping too aggressively.
     static let splitDetailMinWidth: CGFloat = 300
