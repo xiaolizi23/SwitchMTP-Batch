@@ -79,16 +79,22 @@ struct BatchInstallSheet: View {
             Divider()
             HSplitView {
                 leftColumn
-                    .frame(minWidth: 520)
+                    .frame(minWidth: WindowMetrics.splitListMinWidth)
+                    .background(SplitConstraintsBridge(
+                        listMinWidth: WindowMetrics.splitListMinWidth,
+                        detailMinWidth: WindowMetrics.splitDetailMinWidth,
+                        detailMaxWidth: WindowMetrics.splitDetailMaxWidth))
                 detailColumn
-                    .frame(minWidth: 300, idealWidth: 330, maxWidth: 420)
+                    .frame(minWidth: WindowMetrics.splitDetailMinWidth,
+                           idealWidth: WindowMetrics.splitDetailIdealWidth,
+                           maxWidth: WindowMetrics.splitDetailMaxWidth)
             }
             Divider()
             footer
         }
         // The floor comes from WindowMetrics so it cannot drift away from the
-        // main window's floor again. The three columns keep their own
-        // minimums (520 / 300).
+        // main window's floor again. The two columns keep their own minimums
+        // (list / detail), pinned at the AppKit level by SplitConstraintsBridge.
         .frame(minWidth: WindowMetrics.workspaceMinFrame.width,
                minHeight: WindowMetrics.workspaceMinContentHeight)
         .background(Color(nsColor: .windowBackgroundColor))
@@ -1555,6 +1561,81 @@ struct BatchInstallSheet: View {
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(Capsule().fill(color.opacity(0.14)))
             .foregroundStyle(color)
+    }
+}
+
+// MARK: - Split view constraints bridge
+
+/// Pins the workspace's two split columns to their min/max widths while the
+/// divider is dragged.
+///
+/// SwiftUI's `.frame(minWidth:)` on a split child whose content is a ScrollView
+/// does not reliably become the divider's drag floor: the splitter can be
+/// dragged past it, shrinking the list until the row chevrons and checkboxes
+/// clip. The SwiftUI HSplitView is backed by an NSSplitViewController-owned
+/// NSSplitView, whose delegate cannot be swapped (AppKit throws if you try);
+/// the supported clamp hook is each NSSplitViewItem's `minimumThickness` /
+/// `maximumThickness`. This hidden representable locates that ancestor split
+/// view and writes the metrics onto its two items once the hierarchy exists.
+private struct SplitConstraintsBridge: NSViewRepresentable {
+    let listMinWidth: CGFloat
+    let detailMinWidth: CGFloat
+    let detailMaxWidth: CGFloat
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(listMinWidth: listMinWidth,
+                    detailMinWidth: detailMinWidth,
+                    detailMaxWidth: detailMaxWidth)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView(frame: .zero)
+        view.isHidden = true
+        context.coordinator.attach(to: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.attach(to: nsView)
+    }
+
+    final class Coordinator: NSObject {
+        private let listMinWidth: CGFloat
+        private let detailMinWidth: CGFloat
+        private let detailMaxWidth: CGFloat
+
+        init(listMinWidth: CGFloat, detailMinWidth: CGFloat, detailMaxWidth: CGFloat) {
+            self.listMinWidth = listMinWidth
+            self.detailMinWidth = detailMinWidth
+            self.detailMaxWidth = detailMaxWidth
+        }
+
+        fileprivate func attach(to view: NSView) {
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view,
+                      let split = view.ancestorSplitView(),
+                      let controller = split.delegate as? NSSplitViewController,
+                      controller.splitViewItems.count >= 2 else { return }
+                let list = controller.splitViewItems[0]
+                let detail = controller.splitViewItems[1]
+                list.minimumThickness = self.listMinWidth
+                list.maximumThickness = NSSplitViewItem.unspecifiedDimension
+                detail.minimumThickness = self.detailMinWidth
+                detail.maximumThickness = self.detailMaxWidth
+            }
+        }
+    }
+}
+
+private extension NSView {
+    /// Walks up the superview chain to the first NSSplitView hosting this view.
+    func ancestorSplitView() -> NSSplitView? {
+        var current: NSView? = self
+        while let view = current {
+            if let split = view as? NSSplitView { return split }
+            current = view.superview
+        }
+        return nil
     }
 }
 

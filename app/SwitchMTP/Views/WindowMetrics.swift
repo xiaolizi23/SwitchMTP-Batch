@@ -22,28 +22,31 @@
 //
 // Invariant:
 //
-//   main frame >= 1000 x 620
+//   main frame >= 1100 x 680
 //   workspace frame <= main frame - (120 x 100)
 //
-// On the default sizes the workspace is 890 x 520 inside a 1010 x 620 parent:
-// 60pt visible left/right and 24pt above/below inside the 1000 x 568 content
+// On the default sizes the workspace is 980 x 580 inside a 1100 x 680 parent:
+// 60pt visible left/right and 50pt above/below inside the 1100 x 652 content
 // area. See AGENTS.md §5 before changing anything here.
 
 import AppKit
 
 enum WindowMetrics {
     /// The main window's minimum window frame, enforced on every launch and
-    /// again whenever the workspace is opened. 1010 wide so the 890 workspace
+    /// again whenever the workspace is opened. 1100 wide so the 980 workspace
     /// still leaves 60 pt of the parent visible on either side.
-    static let mainMinFrame = NSSize(width: 1010, height: 620)
+    static let mainMinFrame = NSSize(width: 1100, height: 680)
 
     /// Upstream's untouched window frame (title bar included). Used only to
     /// recognise a fresh install that has never been sized.
     static let upstreamFrame = NSSize(width: 900, height: 450)
 
-    /// Default workspace window frame. Deliberately 890 x 520 against the
-    /// 1010 x 620 parent, which leaves 60pt left/right and 24pt top/bottom.
-    static let workspaceFrame = NSSize(width: 890, height: 520)
+    /// Default workspace window frame. Deliberately 980 x 580 against the
+    /// 1100 x 680 parent, which leaves 60pt left/right and 50pt top/bottom.
+    /// The wider list column gives the group rows room for title + Title ID +
+    /// count + size + advisory badge without truncating the name early; the
+    /// extra height shows more member rows once a group is expanded.
+    static let workspaceFrame = NSSize(width: 980, height: 580)
 
     /// The workspace must stay readable, so it may shrink only this far. 890 is
     /// the width at which the filter row (全部 / 有问题 / 仅更新DLC / 仅本体 /
@@ -56,6 +59,20 @@ enum WindowMetrics {
 
     /// Space that must stay visible around the workspace.
     static let workspaceInset = NSSize(width: 120, height: 100)
+
+    // MARK: - Split columns
+
+    /// The plan-list column may be dragged no narrower than this. It keeps the
+    /// row chevron, group checkbox, 28 pt cover, Title ID, count, size and the
+    /// trailing `selected/total` visible, with a short title sliver left over;
+    /// below it the fixed row chrome starts clipping the expand/collapse arrow.
+    static let splitListMinWidth: CGFloat = 420
+
+    /// Detail pane width range. 300 still fits the cover + summary overview;
+    /// 420 keeps the deep-check NCA list from wrapping too aggressively.
+    static let splitDetailMinWidth: CGFloat = 300
+    static let splitDetailIdealWidth: CGFloat = 330
+    static let splitDetailMaxWidth: CGFloat = 420
 
     /// Starting size for a freshly opened workspace: pulled down to the parent
     /// frame (minus the inset) so the first open never covers the parent, but

@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.35 — 2026-11-29
+
+### 调整
+
+- **批量安装窗口默认加宽加高**。工作区默认 980 × 580（原 890 × 520），组行的标题、
+  Title ID、项数、体积、压缩包徽章与尾部已选/总数不再被早早截断；分组展开后一屏也能
+  看到更多成员行。主窗口默认与下限相应提高到 1100 × 680，工作区首次打开仍居中落在
+  主窗口内，四周露出父窗口。
+
+### 修复
+
+- **清单 / 详情分栏拖拽最小宽度**。左栏清单过去可以被拖到把展开箭头、复选框遮住：
+  SwiftUI 的 `.frame(minWidth:)` 对包裹 ScrollView 的分栏子项不成为分隔条的拖拽下限。
+  改为在 AppKit 分栏项上写入厚度约束，左栏最窄 420pt（箭头、复选框、封面、Title ID、
+  项数、体积与尾部计数仍可见），右栏详情保持 300–420pt。
+
 ## 1.7.34 — 2026-11-29
 
 ### 新增

@@ -15,12 +15,12 @@
 // This used to be a one-time seed guarded by `batch.windowSeedApplied`. That
 // flag survives reinstalls while the window frame is autosaved and restored
 // separately, so once the flag was set the app could come back at upstream's
-// 900 x 450 forever — the workspace (880 x 520) then covered the whole window.
+// 900 x 450 forever — the workspace (980 x 580) then covered the whole window.
 // The floor is now unconditional:
 //
-//   - contentMinSize is always 1000 x 620;
+//   - contentMinSize is always 1100 x 680;
 //   - a restored frame smaller than that is grown back, top edge anchored;
-//   - the preferred 1000 x 620 is applied (and centred) only on a virgin
+//   - the preferred 1100 x 680 is applied (and centred) only on a virgin
 //     install, so a user's own larger window is never touched.
 //
 // See WindowMetrics and AGENTS.md §5.
