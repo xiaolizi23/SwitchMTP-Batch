@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.37 — 2026-11-29
+
+### 修复
+
+- **深度校验补上覆盖完整性门槛**。hactool 即便逐 NCA 校验失败、甚至容器损坏都返回
+  退出码 0，只能靠输出文本判定；此前文本判定缺了“是否走完”这一环：包太大超时被
+  中断（1800 秒上限）、进程中途退出，或引擎自己跳过条目时，已打印的 GOOD 块会被当成
+  整包通过，误报绿色。现在用结构检查得到的 `.nca` 总数（以及引擎的
+  `NSP_RESULT: N nca(s), M skipped`）做对照，覆盖不全一律降级为“校验未覆盖全部 NCA /
+  未验签”，并在说明里写清走了几个、缺几个；NSZ 解包后的内层 NSP 同样按最终结论过这道
+  门槛。已确认的失败与黄色结论不受影响，不会因为覆盖不全被软化。
+
 ## 1.7.36 — 2026-11-29
 
 ### 修复

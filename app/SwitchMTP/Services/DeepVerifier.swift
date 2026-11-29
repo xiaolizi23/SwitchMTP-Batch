@@ -179,7 +179,11 @@ enum DeepVerifier {
             output = text
         }
 
-        var result = interpret(output: output, format: format)
+        // The structural pass already knows how many NCAs the container
+        // declares; that count, not the engine's own tally, is what the
+        // coverage gate measures against.
+        var result = interpret(output: output, format: format,
+                               expectedNCAs: expectedNCAs ?? (entrySizes.isEmpty ? nil : entrySizes.count))
         result.displayVersion = NacpVersionReader.displayVersion(
             url: url, format: format, keysetURL: keysetURL,
             titleKeysURL: titleKeysURL, hactoolURL: hactoolURL)
@@ -247,6 +251,13 @@ enum DeepVerifier {
                                progress?(0.6 + 0.4 * fraction, "验签中")
                            })
         var result = reconcileNSZ(inner: inner, conversion: conversion, source: url)
+        // The reconciliation decides its own state from the per-NCA verdicts,
+        // so the gate has to run here as well: the rebuilt NSP's walk covering
+        // only part of the package is still a partial pass.
+        result.coverage = inner.coverage.map {
+            DeepResult.Coverage(expected: $0.expected, checked: result.ncas.count, skipped: $0.skipped)
+        }
+        result = Self.applyingCoverageGate(result)
         // The rebuilt inner NSP was already read for its Control NCA; carry that
         // display version through instead of re-decrypting the NSZ again.
         result.displayVersion = inner.displayVersion
@@ -295,7 +306,8 @@ enum DeepVerifier {
         // a hash "fail" it produced there is already resolved (or confirmed) by
         // the CNMT proof above, so its hash/signature summaries must not leak
         // through as contradictory advice.
-        let stale = ["内容哈希不符", "签名非官方", "签名与哈希通过", "签名通过，内容哈希未验证", "只拿到部分结论"]
+        let stale = ["内容哈希不符", "签名非官方", "签名与哈希通过", "签名通过，内容哈希未验证", "只拿到部分结论",
+                     "校验未覆盖全部 NCA"]
         notes.append(contentsOf: inner.notes.filter { note in
             // The unconfirmed note is re-inserted below with the flagged NCA
             // named explicitly; keep one copy instead of duplicating it.
@@ -348,9 +360,82 @@ enum DeepVerifier {
 
     // MARK: - Output interpretation
 
+    /// Classifies the engine output and then applies the coverage gate: a run
+    /// that only walked part of the package is evidence, but it is not a full
+    /// pass. `expectedNCAs` comes from the structural pass (the container's own
+    /// `.nca` count); when the caller has none, the engine's `NSP_RESULT` line
+    /// stands in for it.
+    static func interpret(output: String, format: PackageFormat,
+                          expectedNCAs: Int? = nil) -> DeepResult {
+        var result = classify(output: output, format: format)
+        let totals = nspResultTotals(in: output)
+        result.coverage = DeepResult.Coverage(expected: expectedNCAs ?? totals?.processed,
+                                              checked: result.ncas.count,
+                                              skipped: totals?.skipped ?? 0)
+        return applyingCoverageGate(result)
+    }
+
+    /// Reads `NSP_RESULT: N nca(s), M skipped` — the engine's own tally of what
+    /// it walked and what it could not. The XCI walker prints no such line,
+    /// which is why the structural pass's NCA count is the primary source.
+    static func nspResultTotals(in output: String) -> (processed: Int, skipped: Int)? {
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("NSP_RESULT:") else { continue }
+            let numbers = line.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+            guard numbers.count >= 2 else { continue }
+            return (numbers[0], numbers[1])
+        }
+        return nil
+    }
+
+    /// A pass verdict is only allowed when the engine actually covered every
+    /// NCA the container declares. A timeout (`run` terminates at 1800 s), a
+    /// mid-walk crash, or an entry the engine skipped all leave good-looking
+    /// blocks behind; without this gate a subset reads as a full green. Negative
+    /// verdicts are left alone — a failure found on partial data is still a
+    /// failure, and a yellow stays a yellow.
+    static func applyingCoverageGate(_ result: DeepResult) -> DeepResult {
+        guard let coverage = result.coverage,
+              result.state == .verified || result.state == .signatureOnly else { return result }
+
+        // Neither the structural pass nor the engine reported a total: nothing
+        // proves the walk reached the end, so it cannot count as a pass either.
+        guard let expected = coverage.expected, expected > 0 else {
+            var gated = result
+            gated.state = .unavailable
+            gated.detail = "校验覆盖无法确认"
+            gated.notes.insert(.init(
+                severity: .warning, title: "校验覆盖无法确认",
+                detail: "结构检查和引擎都没给出 NCA 总数（引擎可能中途退出，没打印 NSP_RESULT）。"
+                    + "已走完的 \(coverage.checked) 个 NCA 结论仍然可信，但无法证明这就是整包全部内容，按未验签处理。"), at: 0)
+            return gated
+        }
+
+        let missing = max(expected - coverage.checked, 0)
+        guard coverage.skipped > 0 || missing > 0 else { return result }
+
+        var gated = result
+        gated.state = .unavailable
+        gated.detail = "校验未覆盖全部 NCA"
+        // The green / signature-only summaries are exactly what the gate
+        // contradicts, so they must not survive in the note list.
+        let positiveTitles = ["签名与哈希通过", "签名通过，内容哈希未验证"]
+        gated.notes.removeAll { note in positiveTitles.contains { note.title.contains($0) } }
+        var reasons: [String] = []
+        if missing > 0 { reasons.append("\(missing) 个 NCA 没拿到结论") }
+        if coverage.skipped > 0 { reasons.append("\(coverage.skipped) 个条目被引擎跳过") }
+        gated.notes.insert(.init(
+            severity: .warning, title: "校验未覆盖全部 NCA",
+            detail: "引擎只走完 \(coverage.checked)/\(expected) 个 NCA：\(reasons.joined(separator: "，"))。"
+                + "可能是包太大超时被中断、进程中途退出，或条目被跳过。已通过的这几条仍然可信，"
+                + "但整包不能按“全部通过”算，按未验签处理。"), at: 0)
+        return gated
+    }
+
     /// hactool exits 0 even when every signature fails, so the exit status is
     /// worthless here and the text is the whole signal.
-    static func interpret(output: String, format: PackageFormat) -> DeepResult {
+    static func classify(output: String, format: PackageFormat) -> DeepResult {
         let lower = output.lowercased()
 
         // 1. Structural failures at container level — nothing inside can be
@@ -756,6 +841,17 @@ enum DeepVerifier {
 }
 
 struct DeepResult {
+
+    /// How much of the package the engine actually walked: `expected` is the
+    /// container's own NCA count (or the engine's tally when the caller has no
+    /// structural report), `checked` is how many NCA blocks came back, and
+    /// `skipped` is what the engine itself declined to read.
+    struct Coverage: Sendable, Equatable {
+        var expected: Int?
+        var checked: Int
+        var skipped: Int
+    }
+
     var state: DeepCheckState
     var notes: [CheckNote]
     var detail: String
@@ -763,4 +859,7 @@ struct DeepResult {
     /// 主机/DBI 界面显示的点分版本（来自 Control NCA 的 NACP `display_version`），
     /// 与内部 build 号是两套数。DLC 无 Control NCA、或解密失败时为 nil。
     var displayVersion: String? = nil
+    /// Engine coverage, carried to the NSZ reconciliation so the gate runs on
+    /// the final verdict rather than only on the inner NSP's.
+    var coverage: Coverage? = nil
 }

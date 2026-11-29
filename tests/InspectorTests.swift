@@ -185,6 +185,32 @@ struct InspectorTests {
             expect(result.state == state, "hactool output '\(label)' maps to \(state.rawValue)")
         }
 
+        print("deep-check coverage")
+        // hactool exits 0 even when it is cut short, so a run that walked only
+        // part of the package leaves good-looking blocks behind. A subset must
+        // never be reported as a full pass.
+        let partial = "NSP_NCA_BEGIN: a.nca\n  Fixed-Key Signature (GOOD): AA\n  Hash (GOOD): CC\nNSP_NCA_END: a.nca"
+        let partialWithSummary = partial + "\nNSP_RESULT: 1 nca(s), 1 skipped\nNSP_KEYSTATE: registered=1 personalized=0"
+        expect(DeepVerifier.interpret(output: partial, format: .nsp, expectedNCAs: 2).state == .unavailable,
+               "one of two declared NCAs walked is not a pass")
+        expect(DeepVerifier.interpret(output: partial, format: .nsp, expectedNCAs: 2)
+                .notes.allSatisfy { !$0.title.contains("签名与哈希通过") },
+               "the gated result carries no green summary note")
+        expect(DeepVerifier.interpret(output: partial, format: .nsp, expectedNCAs: 1).state == .verified,
+               "the same block is a pass when it is the whole package")
+        expect(DeepVerifier.interpret(output: partial, format: .nsp).state == .unavailable,
+               "no declared count and no NSP_RESULT cannot be confirmed")
+        expect(DeepVerifier.interpret(output: partialWithSummary, format: .nsp).state == .unavailable,
+               "an entry the engine skipped blocks the pass")
+        expect(DeepVerifier.interpret(output: block("  Fixed-Key Signature (GOOD): AA\n  Hash (GOOD): CC"),
+                                      format: .nsp, expectedNCAs: 1).state == .verified,
+               "a fully walked package still passes")
+        // A negative verdict found on partial data stands: red is not softened
+        // into "cannot confirm" by the coverage gate.
+        expect(DeepVerifier.interpret(output: block("  Fixed-Key Signature (GOOD): AA\n  Superblock Hash (FAIL): CC"),
+                                      format: .nsp, expectedNCAs: 4).state == .failed,
+               "a confirmed hash failure stays red even when coverage is short")
+
         print("install plan order")
         // DBI rejects an update whose base is not installed yet, so the plan
         // must keep titles whole and send base -> update -> DLC inside each.
