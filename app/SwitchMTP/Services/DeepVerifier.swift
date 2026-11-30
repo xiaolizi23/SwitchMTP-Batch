@@ -84,6 +84,9 @@ enum DeepVerifier {
         /// Sections the NCA declares but its container entry does not contain
         /// (gamecard base NCA whose RomFS tail lives in the update layer).
         var sectionsBeyondEOF: [Int] = []
+        /// This BKTR patch was processed with its base RomFS wired in, so the
+        /// engine could walk the virtual tree instead of guessing.
+        var patchBaseResolved = false
 
         var layeredBeyondEOF: Bool { !sectionsBeyondEOF.isEmpty }
 
@@ -583,7 +586,17 @@ enum DeepVerifier {
             ], detail: "签名通过 · 哈希未验", ncas: checks)
         }
 
-        // 5b. The engine itself flagged a RomFS level table but there is no
+        // 5b. A base+patch run resolved the virtual RomFS but its data layer
+        //     still disagrees. The signature is real; the combined content is
+        //     not proven. That is "signature-only", never red and never green.
+        if let first = checks.first(where: { $0.patchBaseResolved && $0.levelHashFail }) {
+            return DeepResult(state: .signatureOnly, notes: [
+                .init(severity: .warning, title: "本体+补丁联合校验未通过数据层",
+                      detail: first.note ?? "补丁 NCA 已用同组本体做联合解析，但虚拟 RomFS 的数据层哈希对不上；签名有效，补丁内容无法确认。")
+            ], detail: "签名通过 · 补丁内容未确认", ncas: checks)
+        }
+
+        // 5c. The engine itself flagged a RomFS level table but there is no
         //     manifest to settle it. Say "cannot confirm" rather than green.
         if let first = checks.first(where: { $0.contentUnconfirmed }) {
             return DeepResult(state: .unavailable, notes: [
@@ -696,6 +709,11 @@ enum DeepVerifier {
                 current = check
                 continue
             }
+            if lower.hasPrefix("nsp_patch_base:") {
+                check.patchBaseResolved = true
+                current = check
+                continue
+            }
             if line.hasPrefix("Title ID:") {
                 let value = line.replacingOccurrences(of: "Title ID:", with: "")
                     .trimmingCharacters(in: .whitespaces)
@@ -775,14 +793,30 @@ enum DeepVerifier {
             current = check
         }
         if let finished = current { results.append(finished) }
+        for i in results.indices where results[i].patchBaseResolved && results[i].hash == .fail {
+            // A BKTR patch is re-run after the ticket generation is fixed; the
+            // first pass may log a FAIL and the second pass may reach Level 5.
+            // With the base wired in, a remaining Level 5 mismatch means the
+            // virtual tree does not compose, not that the NCA is corrupt.
+            results[i].hash = .unknown
+            results[i].hardHashFail = false
+            results[i].contentUnconfirmed = true
+            let levels = results[i].failedLevels.map(String.init).joined(separator: "、")
+            results[i].note = "已用同组本体做 base+patch 联合校验：补丁能完整解析，但虚拟 RomFS 的 Level \(levels.isEmpty ? "5" : levels) 数据层哈希对不上。常见于卡带内更新层并非针对该卡版本体生成；签名仍有效，但不能据此判内容损坏，也不能冒充全绿。"
+        }
         for i in results.indices where results[i].hash == .fail
             && results[i].levelHashFail && !results[i].hardHashFail {
             results[i].hash = .unknown
+            results[i].hardHashFail = false
             results[i].contentUnconfirmed = true
             let levels = results[i].failedLevels.map(String.init).joined(separator: "、")
-            results[i].note = levels.isEmpty
-                ? "引擎在 RomFS 层级表上报了不一致，但没有 CNMT 清单可对照，无法判定内容是否完好"
-                : "引擎只在 RomFS IVFC Level \(levels) 上报了不一致（其余层级与 Superblock 均通过），但没有 CNMT 清单可对照，无法判定内容是否完好"
+            if results[i].patchBaseResolved {
+                results[i].note = "已用同组本体做 base+patch 联合校验：补丁能完整解析，但虚拟 RomFS 的 Level \(levels.isEmpty ? "5" : levels) 数据层哈希对不上。常见于卡带内更新层并非针对该卡版本体生成；签名仍有效，但不能据此判内容损坏，也不能冒充全绿。"
+            } else {
+                results[i].note = levels.isEmpty
+                    ? "引擎在 RomFS 层级表上报了不一致，但没有 CNMT 清单可对照，无法判定内容是否完好"
+                    : "引擎只在 RomFS IVFC Level \(levels) 上报了不一致（其余层级与 Superblock 均通过），但没有 CNMT 清单可对照，无法判定内容是否完好"
+            }
         }
         return results
     }

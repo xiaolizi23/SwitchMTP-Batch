@@ -56,54 +56,161 @@ static void xci_register_partition_tickets(hfs0_ctx_t *partition, hactool_ctx_t 
     fflush(stdout);
 }
 
+typedef struct {
+    nca_ctx_t nca;
+    uint64_t title_id;
+    int usable;
+} xci_base_nca_t;
+
+static int xci_nca_is_bktr(nca_ctx_t *nca) {
+    for (unsigned int i = 0; i < 4; i++) {
+        if (nca->header.fs_headers[i].crypt_type == CRYPT_BKTR) return 1;
+    }
+    return 0;
+}
+
+static int xci_program_romfs_present(nca_ctx_t *nca) {
+    if (nca->header.content_type != NCACONTENTTYPE_PROGRAM) return 0;
+    for (unsigned int i = 0; i < 4; i++) {
+        if (nca->section_contexts[i].is_present && nca->section_contexts[i].type == ROMFS) return 1;
+    }
+    return 0;
+}
+
+/* Verify one NCA that lives inside an XCI entry. */
+static void xci_process_entry_nca(hfs0_ctx_t *partition, hactool_ctx_t *tool_ctx,
+                                 nca_ctx_t *nca, uint64_t entry_start, uint64_t entry_size,
+                                 int is_cli_target) {
+    nca_init(nca);
+    nca->file = partition->file;
+    nca->tool_ctx = tool_ctx;
+    nca->is_cli_target = is_cli_target;
+    nca->base_offset = entry_start;
+    nca->file_size = (size_t)entry_size;
+    nca_process(nca);
+
+    /* Repacked XCIs carry tickets and may re-encrypt with a different
+     * generation than the ticket wraps; retry before calling it corrupt. */
+    if (nsp_retry_titlekey_with_header_gen(tool_ctx, nca)) {
+        nca_free_section_contexts(nca);
+        nca_init(nca);
+        nca->file = partition->file;
+        nca->tool_ctx = tool_ctx;
+        nca->is_cli_target = is_cli_target;
+        nca->base_offset = entry_start;
+        nca->file_size = (size_t)entry_size;
+        nca_process(nca);
+    }
+}
+
+/*
+ * Two passes over the secure partition:
+ *   1. everything that is not a BKTR patch (and keep the base Program NCAs)
+ *   2. BKTR patches, now with the matching base RomFS wired in
+ *
+ * This is the difference between "the update layer is unreadable" and
+ * "base + patch together reproduce the installed tree". Without a base the
+ * engine can only read patch bytes physically, which used to surface as a
+ * false hash failure on every cartridge that ships an update on the card.
+ */
 static void xci_walk_partition_ncas(hfs0_ctx_t *partition, hactool_ctx_t *tool_ctx) {
     if (partition->header == NULL) return;
-    for (uint32_t i = 0; i < partition->header->num_files; i++) {
-        hfs0_file_entry_t *entry = hfs0_get_file_entry(partition->header, i);
-        char *name = hfs0_get_file_name(partition->header, i);
-        if (entry == NULL || name == NULL) continue;
-        size_t len = strlen(name);
-        if (len < 4 || strcasecmp(name + len - 4, ".nca") != 0) continue;
+    uint32_t num_files = partition->header->num_files;
+    if (num_files == 0) return;
 
-        uint64_t entry_start = partition->offset + hfs0_get_header_size(partition->header) + entry->offset;
-
-        if (getenv("HACTOOL_DUMP_GEOM") != NULL) {
-            printf("NSP_NCA_GEOM: %s %llu %llu\n", name,
-                   (unsigned long long)entry_start, (unsigned long long)entry->size);
-            fflush(stdout);
-        }
-
-        printf("\nNSP_NCA_BEGIN: %s\n", name);
-        fflush(stdout);
-
-        nca_ctx_t nca;
-        nca_init(&nca);
-        nca.file = partition->file;
-        nca.tool_ctx = tool_ctx;
-        nca.is_cli_target = true;
-        nca.base_offset = entry_start;
-        nca.file_size = (size_t)entry->size;
-        nca_process(&nca);
-        fflush(stdout);
-
-        /* Repacked XCIs carry tickets and may re-encrypt with a different
-         * generation than the ticket wraps; retry before calling it corrupt. */
-        if (nsp_retry_titlekey_with_header_gen(tool_ctx, &nca)) {
-            nca_free_section_contexts(&nca);
-            nca_init(&nca);
-            nca.file = partition->file;
-            nca.tool_ctx = tool_ctx;
-            nca.is_cli_target = true;
-            nca.base_offset = entry_start;
-            nca.file_size = (size_t)entry->size;
-            nca_process(&nca);
-            fflush(stdout);
-        }
-        nca_free_section_contexts(&nca);
-
-        printf("\nNSP_NCA_END: %s\n", name);
-        fflush(stdout);
+    xci_base_nca_t *bases = calloc(num_files, sizeof(*bases));
+    if (bases == NULL) {
+        fprintf(stderr, "Failed to allocate base NCA table!\n");
+        exit(EXIT_FAILURE);
     }
+    unsigned int base_count = 0;
+
+    /* Pass 1: non-patch NCAs, retaining Program bases for pass 2. */
+    for (unsigned int pass = 0; pass < 2; pass++) {
+        for (uint32_t i = 0; i < num_files; i++) {
+            hfs0_file_entry_t *entry = hfs0_get_file_entry(partition->header, i);
+            char *name = hfs0_get_file_name(partition->header, i);
+            if (entry == NULL || name == NULL) continue;
+            size_t len = strlen(name);
+            if (len < 4 || strcasecmp(name + len - 4, ".nca") != 0) continue;
+
+            uint64_t entry_start = partition->offset + hfs0_get_header_size(partition->header) + entry->offset;
+
+            /* Peek at the (header_key encrypted) NCA header to tell a BKTR
+             * patch from a base before processing it. */
+            nca_ctx_t probe;
+            nca_init(&probe);
+            probe.file = partition->file;
+            probe.tool_ctx = tool_ctx;
+            probe.base_offset = entry_start;
+            probe.file_size = (size_t)entry->size;
+            if (!nca_decrypt_header(&probe)) continue;
+            int is_patch = xci_nca_is_bktr(&probe);
+            uint64_t title_id = probe.header.title_id;
+            int is_program = (probe.header.content_type == NCACONTENTTYPE_PROGRAM);
+            if (pass == 0 && is_patch) continue;
+            if (pass == 1 && !is_patch) continue;
+
+            if (getenv("HACTOOL_DUMP_GEOM") != NULL) {
+                printf("NSP_NCA_GEOM: %s %llu %llu\n", name,
+                       (unsigned long long)entry_start, (unsigned long long)entry->size);
+                fflush(stdout);
+            }
+
+            printf("\nNSP_NCA_BEGIN: %s\n", name);
+            fflush(stdout);
+
+            if (pass == 0 && is_program) {
+                /* Process straight into the retained slot: nca_ctx_t holds
+                 * pointers into its own header, so it must not be copied. */
+                xci_base_nca_t *base = &bases[base_count];
+                xci_process_entry_nca(partition, tool_ctx, &base->nca, entry_start, entry->size, 0);
+                if (xci_program_romfs_present(&base->nca)) {
+                    base->title_id = title_id;
+                    base->usable = 1;
+                    base_count++;
+                } else {
+                    nca_free_section_contexts(&base->nca);
+                    memset(base, 0, sizeof(*base));
+                }
+            } else {
+                nca_ctx_t nca;
+                nca_ctx_t *base_ctx = NULL;
+                uint64_t expected_tid = title_id & 0xFFFFFFFFFFFFF7FFULL;
+                if (pass == 1) {
+                    for (unsigned int b = 0; b < base_count; b++) {
+                        if (bases[b].usable &&
+                            (bases[b].title_id & 0xFFFFFFFFFFFFF7FFULL) == expected_tid) {
+                            base_ctx = &bases[b].nca;
+                            break;
+                        }
+                    }
+                }
+                if (base_ctx != NULL) {
+                    tool_ctx->base_file = partition->file;
+                    tool_ctx->base_file_type = BASEFILE_NCA;
+                    tool_ctx->base_nca_ctx = base_ctx;
+                    printf("NSP_PATCH_BASE: %s uses base %016"PRIx64"\n", name, expected_tid);
+                    fflush(stdout);
+                } else if (pass == 1) {
+                    printf("NSP_PATCH_BASE_MISSING: %s (no usable base RomFS in this image)\n", name);
+                    fflush(stdout);
+                }
+                xci_process_entry_nca(partition, tool_ctx, &nca, entry_start, entry->size, 1);
+                nca_free_section_contexts(&nca);
+                tool_ctx->base_file = NULL;
+                tool_ctx->base_nca_ctx = NULL;
+            }
+
+            printf("\nNSP_NCA_END: %s\n", name);
+            fflush(stdout);
+        }
+    }
+
+    for (unsigned int b = 0; b < base_count; b++) {
+        nca_free_section_contexts(&bases[b].nca);
+    }
+    free(bases);
 }
 
 void xci_process(xci_ctx_t *ctx) {

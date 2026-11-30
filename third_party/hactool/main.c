@@ -328,6 +328,9 @@ int main(int argc, char **argv) {
                 base_ctx.file = nca_ctx.tool_ctx->base_file;
                 nca_ctx.tool_ctx->base_nca_ctx->file = base_ctx.file;
                 nca_ctx.tool_ctx->base_nca_ctx->is_cli_target = false;
+                fseeko64(base_ctx.file, 0, SEEK_END);
+                nca_ctx.tool_ctx->base_nca_ctx->file_size = (size_t)ftello(base_ctx.file);
+                fseeko64(base_ctx.file, 0, SEEK_SET);
                 break;
             case 17:
                 tool_ctx.settings.out_dir_path.enabled = 1;
@@ -557,6 +560,10 @@ int main(int argc, char **argv) {
             }
 
             nca_ctx.file = tool_ctx.file;
+            nca_ctx.base_offset = 0;
+            fseeko64(nca_ctx.file, 0, SEEK_END);
+            nca_ctx.file_size = (size_t)ftello(nca_ctx.file);
+            fseeko64(nca_ctx.file, 0, SEEK_SET);
             nca_process(&nca_ctx);
             nca_free_section_contexts(&nca_ctx);
 

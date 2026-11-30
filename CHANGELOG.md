@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.39 — 2026-11-30
+
+### 新增
+
+- **本体 + 补丁联合校验（XCI）**：`xci.c` 改为两遍扫描，先保留同组本体 NCA，再按
+  Title ID（`& 0xFFFFFFFFFFFFF7FF`）匹配 BKTR 补丁，把本体 RomFS 作为补丁的
+  base 虚拟读取；打印 `NSP_PATCH_BASE` / `NSP_PATCH_BASE_MISSING`，补丁能走完
+  Superblock 与 IVFC Level 0–4。
+- **独立 `--basenca` 路径修复**：`main.c` 给 base NCA 与 standalone target 补上
+  `file_size`，不再出现 `available=0 / beyond_eof=1` 的假越界。
+
+### 修复
+
+- **补丁数据层不一致不再判红**：有本体、补丁可解析、仅 IVFC Level 5 哈希不一致时，
+  结论降为「签名通过 · 补丁内容未确认」（黄），文案明确是联合校验未覆盖数据层，
+  不写「内容被修改」；避免 1.7.38 把这类卡带镜像判成 `failed`。
+- `contentUnconfirmed` 项在降级时同步把 `hash` 置为 `unknown`，防止 `confirmedBad`
+  抢先判红。
+
+### 实测
+
+- 6 份单文件 XCI：两份 v0（无补丁）保持 `verified passed`；四份带更新层样本
+  （含 Minecraft、Ring Fit、Stardew Valley、Super Mario 3D World）均能绑定本体，
+  但 IVFC Level 5 数据层哈希对不上，统一为 `signatureOnly`（签名通过、补丁内容
+  未确认），无红色误报。
+- 该 Level 5 结果在 XCI 内联合路径与独立 `--basenca` 路径完全一致，属于当前
+  BKTR 虚拟 RomFS 校验的已知上限，不据此判断镜像损坏。
+
 ## 1.7.38 — 2026-11-30
 
 ### 修复

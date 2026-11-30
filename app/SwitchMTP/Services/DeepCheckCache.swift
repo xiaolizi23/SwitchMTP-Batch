@@ -60,6 +60,7 @@ struct NCADTO: Codable, Sendable {
     var titleID: String?
     var contentLabel: String?
     var sectionsBeyondEOF: [Int]?
+    var patchBaseResolved: Bool?
 }
 
 struct CachedDeepResult: Codable, Sendable {
@@ -138,7 +139,8 @@ final class DeepCheckCache {
                     failedLevels: nca.failedLevels,
                     titleID: nca.titleID,
                     contentLabel: nca.contentLabel,
-                    sectionsBeyondEOF: nca.sectionsBeyondEOF)
+                    sectionsBeyondEOF: nca.sectionsBeyondEOF,
+                    patchBaseResolved: nca.patchBaseResolved)
             },
             checkedAt: Date(),
             keyset: keyset,
@@ -168,6 +170,7 @@ final class DeepCheckCache {
             nca.titleID = dto.titleID
             nca.contentLabel = dto.contentLabel
             nca.sectionsBeyondEOF = dto.sectionsBeyondEOF ?? []
+            nca.patchBaseResolved = dto.patchBaseResolved ?? false
             return nca
         }
         let deepNotes = cached.notes.map {

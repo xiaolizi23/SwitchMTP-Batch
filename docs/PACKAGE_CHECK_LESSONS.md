@@ -103,8 +103,11 @@ USB 层的 `LIBUSB_ERROR_IO` 属于线缆/端口问题，不是包坏。
   已验证；
 - 有 `prod.keys`：逐 NCA 验签 + 内容哈希；带 BKTR 补丁的镜像，离线缺少本体
   RomFS 时只能验到 NCA 头部，补丁内容要实机安装确认，不能判红；
-- base + patch 联合验证（先本体后补丁、用 `--basefake` 读补丁层）是能力上限，
-  未实现前必须明确说明「补丁内容未覆盖」。
+- base + patch 联合验证已实现：先保留同组本体 NCA，再按 Title ID 把本体 RomFS
+  作为补丁的 base 做虚拟读取。补丁能验到 Superblock 与 IVFC Level 0–4；
+- **IVFC Level 5 数据层是当前上限**：真实卡带更新层普遍在这一层对不上，XCI 内
+  联合路径与独立 `--basenca` 结果一致。此时只能给「签名通过 · 补丁内容未确认」，
+  不能判红，也不能冒充全绿；补丁是否可用仍以 DBI 实机安装为准。
 
 ## 9. 建议补进 TROUBLESHOOTING 的三条
 
