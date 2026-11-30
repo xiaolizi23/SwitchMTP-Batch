@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.45 — 2026-11-30
+
+### 修复
+
+- **深度检查队列横幅的进度不再冻结**：右键把包/组加入正在运行的深度检查队列后，
+  蓝色横幅里的“已加入 N 项（done/total）”会随着每个包完成、暂停、继续同步刷新，
+  不再固定在点击瞬间的 `0/4`，与右上角“暂停/继续 done/total”保持一致。
+
 ## 1.7.44 — 2026-11-30
 
 ### 修复

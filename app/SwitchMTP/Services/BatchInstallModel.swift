@@ -63,6 +63,10 @@ final class BatchInstallModel: ObservableObject {
     /// so manual checks can be queued one after another instead of being
     /// silently ignored.
     private var deepPendingJobs: [DeepCheckRunner.Job] = []
+    /// Number of rows the last context-menu request appended. While non-nil,
+    /// the blue queue banner is kept in sync with done/total instead of
+    /// freezing at the values captured when the button was clicked.
+    private var deepQueueAddedCount: Int?
     /// Every package in the current pass — the frozen list, what is left after
     /// a pause, and manual additions. Used to reject a per-row recheck request
     /// for something this pass is already going to verify.
@@ -435,6 +439,7 @@ final class BatchInstallModel: ObservableObject {
         deepRemainingJobs = []
         deepPendingJobs = []
         deepActiveIDs = []
+        deepQueueAddedCount = nil
         deepCheckPaused = false
         packages = []
         groups = []
@@ -986,16 +991,33 @@ final class BatchInstallModel: ObservableObject {
                 }
             }
             rebuildGroups()
-            setBanner("已加入深度检查队列：\(added.count) 项（\(deepCheckDone)/\(deepCheckTotal)）"
-                      + (deepCheckPaused ? "；当前已暂停，点「继续」后执行。" : ""),
-                      isError: false)
+            deepQueueAddedCount = added.count
+            refreshDeepQueueBanner()
             return
         }
 
         startDeepCheck(targets: targets, keyPath: keyPath, force: true)
     }
 
+    /// Keep the blue "已加入深度检查队列" banner live. The header button already
+    /// updates done/total; the banner used to freeze at the numbers captured at
+    /// the moment of the right-click, so a queued run showed 0/4 forever while
+    /// the header had already reached 2/4.
+    private func refreshDeepQueueBanner() {
+        guard let added = deepQueueAddedCount else { return }
+        var text = "已加入深度检查队列：\(added) 项（\(deepCheckDone)/\(deepCheckTotal)）"
+        if deepCheckPaused {
+            text += "；当前已暂停，点「继续」后执行。"
+        } else if deepCheckDone < deepCheckTotal {
+            text += "；正在检查…"
+        } else {
+            text += "；已完成。"
+        }
+        setBanner(text, isError: false)
+    }
+
     private func startDeepCheck(targets: [InstallPackage], keyPath: String, force: Bool) {
+        deepQueueAddedCount = nil
         if force {
             recheck(targets)
             setBanner("正在重新深度检查 \(targets.count) 项…", isError: false)
@@ -1017,6 +1039,7 @@ final class BatchInstallModel: ObservableObject {
     func pauseDeepCheck() {
         guard isDeepChecking else { return }
         deepCheckPaused = true
+        refreshDeepQueueBanner()
     }
 
     /// Continues a paused deep pass with the packages left unrun.
@@ -1028,6 +1051,7 @@ final class BatchInstallModel: ObservableObject {
             // yet. Clicking "继续" now simply cancels that request and lets the
             // pass run on, instead of appearing to do nothing.
             deepCheckPaused = false
+            refreshDeepQueueBanner()
             return
         }
         guard let keyPath = keySetPath, keySetLoaded else { return }
@@ -1035,6 +1059,7 @@ final class BatchInstallModel: ObservableObject {
         deepPendingJobs = []
         deepCheckPaused = false
         isDeepChecking = false
+        refreshDeepQueueBanner()
         performDeepChecks(keysetPath: keyPath, jobs: remaining, continuation: true) { [weak self] in
             guard let self else { return }
             if !self.deepCheckPaused {
@@ -1047,6 +1072,7 @@ final class BatchInstallModel: ObservableObject {
     /// package finishes; queued jobs are dropped with the workspace on close.
     func cancelDeepCheck() {
         deepCheckPaused = true
+        refreshDeepQueueBanner()
     }
 
     /// Drops the cached deep conclusion for the given packages and marks them
@@ -1189,6 +1215,7 @@ final class BatchInstallModel: ObservableObject {
                         }
                         self.deepCheckDone += 1
                         self.deepActiveIDs.remove(job.id)
+                        self.refreshDeepQueueBanner()
                     }
                 })
 
@@ -1214,7 +1241,10 @@ final class BatchInstallModel: ObservableObject {
                     // falls back to "深度检查" and a click starts a new pass
                     // (losing the accumulated progress).
                     self.isDeepChecking = !left.isEmpty
-                    if left.isEmpty { self.deepCheckPaused = false }
+                    if left.isEmpty {
+                        self.deepCheckPaused = false
+                        self.deepQueueAddedCount = nil
+                    }
                     self.rebuildGroups()
                     completion()
                     return
@@ -1228,6 +1258,7 @@ final class BatchInstallModel: ObservableObject {
                 self.rebuildGroups()
 
                 if pending.isEmpty {
+                    self.deepQueueAddedCount = nil
                     completion()
                 } else {
                     // A manual package/group check arrived while the previous
