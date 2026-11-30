@@ -87,8 +87,23 @@ enum PackageContentType: String, Sendable {
     }
 }
 
-/// The three-state result the workspace promises, plus "not looked at yet".
-///
+/// One layer of a package: how many NCAs it holds and how many bytes of the
+/// container they occupy. A gamecard dump often carries a base and an update
+/// layer in the same file, which is why the host's installed size and the
+/// image's byte count are not the same number.
+struct ContentLayerSummary: Identifiable, Sendable, Equatable {
+    let kind: PackageContentType
+    var ncaCount: Int
+    var bytes: Int64
+
+    var id: String { kind.rawValue }
+    var sizeText: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+    var label: String {
+        kind == .dlc ? "DLC 授权" : kind.displayName
+    }
+}
+
+/// The three-state result the workspace promises, plus "not looked at yet".///
 /// This is *our own* local verdict. DBI still decides what happens on the
 /// console and shows its own progress screen; the app never claims to have
 /// installed anything, only that the bytes were delivered.
@@ -274,6 +289,38 @@ struct InstallPackage: Identifiable, Sendable {
 
     var sizeText: String { ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file) }
 
+    /// Content layers as the deep pass saw them. Empty until the NCA walk has
+    /// produced per-NCA Title IDs, so the UI never invents a breakdown from a
+    /// filename alone.
+    var contentLayers: [ContentLayerSummary] {
+        guard !deepNCAs.isEmpty, let report else { return [] }
+        let sizes = report.entries.reduce(into: [String: Int64]()) { $0[$1.name] = $1.size }
+        var buckets: [PackageContentType: (count: Int, bytes: Int64)] = [:]
+        for nca in deepNCAs {
+            guard let titleID = nca.titleID else { continue }
+            let kind = PackageInspector.contentType(for: titleID, fileName: nca.name)
+            guard kind != .unknown else { continue }
+            var bucket = buckets[kind] ?? (0, 0)
+            bucket.count += 1
+            bucket.bytes += sizes[nca.name] ?? 0
+            buckets[kind] = bucket
+        }
+        return [PackageContentType.base, .update, .dlc].compactMap { kind in
+            guard let bucket = buckets[kind] else { return nil }
+            return ContentLayerSummary(kind: kind, ncaCount: bucket.count, bytes: bucket.bytes)
+        }
+    }
+
+    /// NCAs whose declared section range does not fit inside this file.
+    var layeredNCACount: Int { deepNCAs.filter(\.layeredBeyondEOF).count }
+
+    var layerSummaryText: String? {
+        let layers = contentLayers
+        guard layers.count >= 2 else { return nil }
+        return layers.map { "\($0.label) \($0.sizeText)（\($0.ncaCount) NCA）" }
+            .joined(separator: " · ")
+    }
+
     /// The colour the row should use, after merging the two independent axes:
     /// installability (structure + hash failure) and authenticity (signature).
     ///
@@ -361,6 +408,28 @@ struct InstallPackageGroup: Identifiable, Sendable {
     }
 
     var sizeText: String { ByteCountFormatter.string(fromByteCount: totalSize, countStyle: .file) }
+
+    /// Identity of one base edition: two dumps of the “same” title with a
+    /// different version or a different base image are not the same install
+    /// source, even though their Title ID (and therefore groupKey) matches.
+    var baseEditions: [String] {
+        packages.filter { $0.contentType == .base }.map { package in
+            let version = package.displayVersion ?? package.report?.nameVersionHint
+                ?? package.version.map { "v\($0)" } ?? "?"
+            return "\(version)|\(package.fileSize)"
+        }
+    }
+
+    var hasEditionConflict: Bool {
+        Set(baseEditions).count > 1
+    }
+
+    var editionConflictText: String? {
+        guard hasEditionConflict else { return nil }
+        let bases = packages.filter { $0.contentType == .base }
+        let detail = bases.map { "\($0.displayName)（\($0.sizeText)）" }.joined(separator: "、")
+        return "同组有 \(bases.count) 份不同版本/不同镜像的本体：\(detail)。安装时每组只能装一份本体，否则后一份会覆盖前一份。"
+    }
 }
 
 /// The review surface's filter, mirroring SwitchDownloader's scan-page pills

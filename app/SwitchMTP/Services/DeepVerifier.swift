@@ -76,6 +76,16 @@ enum DeepVerifier {
         /// Which IVFC levels disagreed (1-based, as the engine prints them),
         /// so the note can say "only level 4" instead of "the RomFS is off".
         var failedLevels: [Int] = []
+        /// NCA header's own Title ID, used to place this NCA in the base /
+        /// update / add-on layer of the package.
+        var titleID: String?
+        /// "Program", "Control", "Data"… as the engine prints it.
+        var contentLabel: String?
+        /// Sections the NCA declares but its container entry does not contain
+        /// (gamecard base NCA whose RomFS tail lives in the update layer).
+        var sectionsBeyondEOF: [Int] = []
+
+        var layeredBeyondEOF: Bool { !sectionsBeyondEOF.isEmpty }
 
         var signatureText: String {
             switch signature {
@@ -493,8 +503,38 @@ enum DeepVerifier {
         if !confirmedBad.isEmpty {
             return DeepResult(state: .failed, notes: [
                 .init(severity: .blocking, title: "签名保留、内容哈希不符（DBI 会安装失败）",
-                      detail: "NCA 头签名是真的、密钥代已确认，但解出来的内容与清单哈希对不上：典型特征是该 NCA 被替换、重打包不完整或传输损坏。DBI 装到这一层会报错，对应红色。")
+                      detail: "NCA 头签名是真的、密钥代已确认，但解出来的内容与清单哈希对不上：说明这份镜像和它自己的签名清单不一致，可能是重打包、传输损坏，或镜像本身没有导全。DBI 装到这一层会报错，对应红色。")
             ], detail: "\(confirmedBad[0].name) 哈希校验失败", ncas: checks)
+        }
+
+        // 2a-bis. Layered cartridge image. A gamecard base NCA legitimately
+        // declares a RomFS larger than the NCA stored on the card; the tail is
+        // supplied by the update layer. The bytes after that NCA in an XCI
+        // belong to the next NCA, so no content hash can cover that range.
+        // Say "layered, in-image part verified" instead of "corrupt".
+        let layered = checks.filter(\.layeredBeyondEOF)
+        if !layered.isEmpty {
+            if format == .xci {
+                if let first = signatureFails.first {
+                    return DeepResult(state: .signatureInvalid, notes: [
+                        .init(severity: .warning, title: "签名非官方（对应 DBI 黄色）",
+                              detail: "\(signatureFails.count)/\(checks.count) 个 NCA 签名不通过。另有 \(layered.count) 个 NCA 的分区超出镜像范围（卡带分层，尾部由更新层补齐），这部分内容不在镜像内，无法哈希。"),
+                        .init(severity: .note, title: "卡带分层，不是内容被修改",
+                              detail: "\(layered.map(\.name).joined(separator: "、")) 声明的分区比镜像里实际存的多。这是卡带版本体 + 更新层的正常形态：镜像内可读部分已校验，缺口由更新层提供。判定只覆盖镜像内实际存在的字节。")
+                    ], detail: "签名非官方 · 卡带分层", ncas: checks)
+                }
+                return DeepResult(state: .signatureOnly, notes: [
+                    .init(severity: .note, title: "卡带分层：镜像内已验证",
+                          detail: "\(layered.count) 个 NCA 的分区超出镜像本身（\(layered.map(\.name).joined(separator: "、"))）。卡带版把本体和更新分层存放，尾部由更新层补齐，所以这部分内容不在镜像里，无法做内容哈希。镜像内实际存在的分区已经按 NCA 清单校验，签名也成立；这不是内容被修改，也不影响 DBI 安装。")
+                ], detail: "卡带分层 · 镜像内已验证", ncas: checks)
+            }
+            // A truncated NSP is a different story: nothing supplies the tail.
+            return DeepResult(state: .failed, notes: [
+                .init(severity: .blocking, title: "NCA 声明超出文件范围（文件不完整）",
+                      detail: "\(layered.map(\.name).joined(separator: "、")) 声明的分区超过了文件实际大小，而且这是 NSP，没有更新层可以补上缺口。DBI 读到缺口会失败，对应红色；请重新导出或重新下载完整文件。"),
+                .init(severity: .note, title: "已校验部分仍然可信",
+                      detail: "越界分区已跳过，没有把相邻数据当成内容去哈希；其余 NCA 的签名与哈希结论有效。")
+            ], detail: "文件不完整", ncas: checks)
         }
 
         // 2b. Hash FAIL riding on an unresolved key: cannot confirm, never red.
@@ -637,6 +677,40 @@ enum DeepVerifier {
                 current = check
                 continue
             }
+            if line.hasPrefix("NCA_TITLEKEY_MISSING:") {
+                check.isTitleKeyMissing = true
+                check.note = "包内没有该 NCA 的 title key，内容无法解密；签名仍按 NCA 头部验证"
+                current = check
+                continue
+            }
+            if line.hasPrefix("NCA_SECTION_GEOM:") {
+                // beyond_eof=1 marks a section the container cannot hold. This
+                // is the normal layered shape of a gamecard dump, not damage,
+                // so it is recorded separately from any hash verdict.
+                if lower.contains("beyond_eof=1"),
+                   let section = Self.integerField("section", in: line) {
+                    if !check.sectionsBeyondEOF.contains(section) {
+                        check.sectionsBeyondEOF.append(section)
+                    }
+                }
+                current = check
+                continue
+            }
+            if line.hasPrefix("Title ID:") {
+                let value = line.replacingOccurrences(of: "Title ID:", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                if value.count == 16, value.allSatisfy({ $0.isHexDigit }) {
+                    check.titleID = value.lowercased()
+                }
+                current = check
+                continue
+            }
+            if line.hasPrefix("Content Type:") {
+                check.contentLabel = line.replacingOccurrences(of: "Content Type:", with: "")
+                    .trimmingCharacters(in: .whitespaces)
+                current = check
+                continue
+            }
             if lower.contains("fixed-key signature (good)") || lower.hasPrefix("signature (good)") {
                 check.signature = .good
             } else if lower.contains("fixed-key signature (fail)") || lower.hasPrefix("signature (fail)") {
@@ -665,6 +739,15 @@ enum DeepVerifier {
                 if let level = Self.levelNumber(in: line), !check.failedLevels.contains(level) {
                     check.failedLevels.append(level)
                 }
+            } else if lower.contains("bktr section seems to be corrupted") {
+                // BKTR patch content cannot be walked without the base RomFS.
+                // The engine's physical-read fallback sees patch bytes alone,
+                // so hash failures here mean "not verifiable offline", not
+                // "content damaged".
+                check.partialHash = true
+                check.hash = .unknown
+                check.hardHashFail = false
+                check.note = "BKTR 补丁分区：离线缺少本体 RomFS，只验到 NCA 头部，补丁内容要实机安装确认"
             } else if lower.contains("is corrupted") {
                 check.hash = .fail
             }
@@ -717,6 +800,16 @@ enum DeepVerifier {
         guard !check.failedLevels.isEmpty else { return "" }
         let levels = check.failedLevels.sorted().map(String.init).joined(separator: "、")
         return "（仅 IVFC Level \(levels)，Superblock 与其余层级通过）"
+    }
+
+    /// Reads `NAME: field=123 ...` (NCA_SECTION_GEOM) without a full parser.
+    static func integerField(_ name: String, in line: String) -> Int? {
+        for part in line.split(whereSeparator: { $0 == " " || $0 == "," }) {
+            let pair = part.split(separator: "=")
+            guard pair.count == 2, pair[0] == Substring(name) else { continue }
+            return Int(pair[1])
+        }
+        return nil
     }
 
     /// Reads `NAME: key=value ...` marker lines the patched engine prints

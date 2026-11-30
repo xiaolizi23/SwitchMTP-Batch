@@ -664,13 +664,43 @@ final class BatchInstallModel: ObservableObject {
             updatePackage(id: id) { $0.isSelected = false }
             return
         }
-        updatePackage(id: id) { $0.isSelected.toggle() }
+        let willSelect = !packages[index].isSelected
+        updatePackage(id: id) { $0.isSelected = willSelect }
+        // 同组只能选一份本体：勾选第二份时自动取消其余本体，
+        // 但更新和 DLC 不受影响。
+        if willSelect && packages[index].contentType == .base {
+            deselectOtherBases(keeping: id, groupKey: packages[index].groupKey)
+        }
+    }
+
+    private func deselectOtherBases(keeping keepID: InstallPackage.ID, groupKey: String) {
+        let others = packages.filter {
+            $0.groupKey == groupKey && $0.contentType == .base && $0.id != keepID && $0.isSelected
+        }
+        for member in others {
+            updatePackage(id: member.id) { $0.isSelected = false }
+        }
+    }
+
+    /// Bulk actions must respect the same rule: one base per title group.
+    private func normalizeBaseSelection() {
+        var seenGroups: Set<String> = []
+        let selectedBases = packages.filter { $0.isSelected && $0.contentType == .base }
+        for member in selectedBases {
+            let key = member.groupKey
+            if seenGroups.contains(key) {
+                updatePackage(id: member.id) { $0.isSelected = false }
+            } else {
+                seenGroups.insert(key)
+            }
+        }
     }
 
     func setGroupSelection(_ group: InstallPackageGroup, selected: Bool) {
         for member in group.packages where member.isSelectable {
             updatePackage(id: member.id) { $0.isSelected = selected }
         }
+        if selected { normalizeBaseSelection() }
     }
 
     func setAllVisible(_ selected: Bool) {
@@ -678,6 +708,7 @@ final class BatchInstallModel: ObservableObject {
         for index in packages.indices where visibleIDs.contains(packages[index].id) && packages[index].isSelectable {
             updatePackage(id: packages[index].id) { $0.isSelected = selected }
         }
+        if selected { normalizeBaseSelection() }
     }
 
     func selectAllPassed() {
@@ -685,6 +716,7 @@ final class BatchInstallModel: ObservableObject {
             let shouldSelect = packages[index].isSelectable
             updatePackage(id: packages[index].id) { $0.isSelected = shouldSelect }
         }
+        normalizeBaseSelection()
     }
 
     // MARK: - Removing rows
@@ -1018,7 +1050,16 @@ final class BatchInstallModel: ObservableObject {
         var titles: [String: String] = [:]
         for group in groups { titles[group.id] = group.name }
         let selected = InstallPlanOrder.ordered(selectedPackages, groupTitles: titles)
-        return InstallPlan(packages: selected, targetKind: targetKind, generatedAt: Date())
+        // Last line of defence for one-base-per-title: even if a restored or
+        // externally mutated selection slipped past the UI rules, the plan
+        // never sends two bases of the same group (the second would overwrite
+        // the first on the console).
+        var seenBaseGroups: Set<String> = []
+        let oneBasePerTitle = selected.filter { package in
+            guard package.contentType == .base else { return true }
+            return seenBaseGroups.insert(package.groupKey).inserted
+        }
+        return InstallPlan(packages: oneBasePerTitle, targetKind: targetKind, generatedAt: Date())
     }
 
     /// Hands the plan to DBI through the existing serial queue. Called only

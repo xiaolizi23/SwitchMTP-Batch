@@ -37,6 +37,7 @@ static void usage(void) {
         "  -k, --keyset       Load keys from an external file.\n"
         "  -t, --intype=type  Specify input file type [nca, xci, nsp, pfs0, romfs, hfs0, npdm, pk11, pk21, ini1, kip1, nax0, save, keygen]\n"
         "  --titlekey=key     Set title key for Rights ID crypto titles.\n"
+        "  --titlekey-plain=k Same, but k is the plaintext key (no titlekek unwrap).\n"
         "  --titlekeys=file   Load title keys from an external title.keys file.\n"
         "  --contentkey=key   Set raw key for NCA body decryption.\n"
         "  --disablekeywarns  Disables warning output when loading external keys.\n"
@@ -169,6 +170,7 @@ int main(int argc, char **argv) {
             {"listromfs", 0, NULL, 14},
             {"baseromfs", 1, NULL, 15},
             {"basenca", 1, NULL, 16},
+            {"titlekey-plain", 1, NULL, 46},
             {"outdir", 1, NULL, 17},
             {"plaintext", 1, NULL, 18},
             {"header", 1, NULL, 19},
@@ -444,6 +446,11 @@ int main(int argc, char **argv) {
                 break;
             case 44:
                 nca_ctx.tool_ctx->settings.suppress_keydata_output = 1;
+                break;
+            case 46:
+                parse_hex_key(nca_ctx.tool_ctx->settings.dec_cli_titlekey, optarg, 16);
+                nca_ctx.tool_ctx->settings.has_cli_titlekey = 1;
+                nca_ctx.tool_ctx->settings.cli_titlekey_plain = 1;
                 break;
             case 45:
                 filepath_set(&titlekeypath, optarg);

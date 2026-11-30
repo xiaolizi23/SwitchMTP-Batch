@@ -35,8 +35,21 @@ static void nca_update_bktr_ctr(unsigned char *ctr, uint32_t ctr_val, uint64_t o
     }
 }
 
-/* Seek to an offset within a section. */
+/* Seek to an offset within a section.
+ *
+ * Reads are clamped to the NCA's own extent. A gamecard base NCA can declare
+ * a RomFS much larger than the NCA that exists inside the cartridge image
+ * (the tail comes from the update layer), and in a container the bytes right
+ * after that NCA belong to the next NCA. Reading them would hash foreign data
+ * and report "content corrupt" for a perfectly valid cartridge dump. Clamping
+ * makes such a section read as short/empty instead, and nca_process skips it
+ * up front (see the NCA_SECTION_GEOM marker). */
 void nca_section_fseek(nca_section_ctx_t *ctx, uint64_t offset) {
+    if (ctx->nca_size != 0) {
+        uint64_t cap = ctx->nca_size > ctx->offset ? ctx->nca_size - ctx->offset : 0;
+        if (ctx->size != 0 && ctx->size < cap) cap = ctx->size;
+        if (offset > cap) offset = cap;
+    }
     if (ctx->is_decrypted) {
         fseeko64(ctx->file, ctx->base_offset + (ctx->offset + offset), SEEK_SET);
         ctx->cur_seek = (ctx->offset + offset);
@@ -458,7 +471,9 @@ void nca_process(nca_ctx_t *ctx) {
         /* Decrypt title key. */
         aes_ctx_t *aes_ctx = new_aes_ctx(ctx->tool_ctx->settings.keyset.titlekeks[ctx->crypto_type], 16, AES_MODE_ECB);
         if (ctx->is_cli_target && ctx->tool_ctx->settings.has_cli_titlekey) {
-            aes_decrypt(aes_ctx, ctx->tool_ctx->settings.dec_cli_titlekey, ctx->tool_ctx->settings.cli_titlekey, 0x10);
+            if (!ctx->tool_ctx->settings.cli_titlekey_plain) {
+                aes_decrypt(aes_ctx, ctx->tool_ctx->settings.dec_cli_titlekey, ctx->tool_ctx->settings.cli_titlekey, 0x10);
+            }
         } else if (settings_has_titlekey(&ctx->tool_ctx->settings, ctx->header.rights_id)) {
             titlekey_entry_t *entry = settings_get_titlekey(&ctx->tool_ctx->settings, ctx->header.rights_id);
             if (!entry->is_decrypted) {
@@ -469,16 +484,65 @@ void nca_process(nca_ctx_t *ctx) {
     }
 
     /* Parse sections. */
+    int titlekey_missing = 0;
+    if (ctx->has_rights_id && !settings_has_titlekey(&ctx->tool_ctx->settings, ctx->header.rights_id)) {
+        int has_cli_key = ctx->is_cli_target && ctx->tool_ctx->settings.has_cli_titlekey;
+        if (!has_cli_key) {
+            /* Decrypting sections with a zero fallback key turns every offset
+             * in the (garbage) superblock into a read request, which used to
+             * end in a huge allocation and a crash on gamecard Manual NCAs.
+             * There is nothing to verify without the key: say so and skip. */
+            titlekey_missing = 1;
+            printf("NCA_TITLEKEY_MISSING: rights id %02x%02x%02x%02x%02x%02x%02x%02x\n",
+                   ctx->header.rights_id[0], ctx->header.rights_id[1],
+                   ctx->header.rights_id[2], ctx->header.rights_id[3],
+                   ctx->header.rights_id[4], ctx->header.rights_id[5],
+                   ctx->header.rights_id[6], ctx->header.rights_id[7]);
+            fflush(stdout);
+        }
+    }
     for (unsigned int i = 0; i < 4; i++) {
+        if (titlekey_missing) continue;
         if (ctx->header.section_entries[i].media_start_offset) { /* Section exists. */
+            ctx->section_contexts[i].offset = media_to_real(ctx->header.section_entries[i].media_start_offset);
+            ctx->section_contexts[i].size = media_to_real(ctx->header.section_entries[i].media_end_offset) - ctx->section_contexts[i].offset;
+
+            /* Natural size of the NCA is its header value; what a container
+             * actually gives us may be smaller (gamecard base NCA, truncated
+             * dump). Never read past either bound. */
+            uint64_t available = ctx->file_size;
+            if (ctx->header.nca_size != 0 && ctx->header.nca_size < available) {
+                available = ctx->header.nca_size;
+            }
+            ctx->section_contexts[i].nca_size = available;
+
+            uint64_t sec_start = ctx->section_contexts[i].offset;
+            uint64_t sec_end = sec_start + ctx->section_contexts[i].size;
+            int sec_beyond = (ctx->section_contexts[i].size == 0 ||
+                              sec_start >= available ||
+                              sec_end > available);
+            printf("NCA_SECTION_GEOM: section=%u start=0x%012"PRIx64" size=0x%012"PRIx64
+                   " nca_size=0x%012"PRIx64" available=0x%012"PRIx64" beyond_eof=%d\n",
+                   i, sec_start, ctx->section_contexts[i].size,
+                   ctx->header.nca_size, available, sec_beyond ? 1 : 0);
+            fflush(stdout);
+
+            if (sec_beyond) {
+                /* A gamecard base NCA legitimately declares more than the
+                 * cartridge holds: the rest is supplied by the update layer.
+                 * Hashing that range would read the neighbouring NCA, so skip
+                 * the content here and let the caller present it as layered
+                 * instead of "corrupt". */
+                ctx->section_contexts[i].is_present = 0;
+                continue;
+            }
+
             ctx->section_contexts[i].is_present = 1;
             ctx->section_contexts[i].is_decrypted = ctx->is_decrypted;
             ctx->section_contexts[i].tool_ctx = ctx->tool_ctx;
             ctx->section_contexts[i].file = ctx->file;
             ctx->section_contexts[i].base_offset = ctx->base_offset;
             ctx->section_contexts[i].section_num = i;
-            ctx->section_contexts[i].offset = media_to_real(ctx->header.section_entries[i].media_start_offset);
-            ctx->section_contexts[i].size = media_to_real(ctx->header.section_entries[i].media_end_offset) - ctx->section_contexts[i].offset;
             ctx->section_contexts[i].header = &ctx->header.fs_headers[i];
             ctx->section_contexts[i].crypt_type = ctx->section_contexts[i].header->crypt_type;
             if (ctx->format_version == NCAVERSION_NCA0 || ctx->format_version == NCAVERSION_NCA0_BETA) {
@@ -546,6 +610,7 @@ void nca_process(nca_ctx_t *ctx) {
             if (ctx->tool_ctx->action & ACTION_VERIFY) {
                 printf("Verifying section %"PRId32"...\n", i);
             }
+
             switch (ctx->section_contexts[i].type) {
                 case PFS0:
                     nca_process_pfs0_section(&ctx->section_contexts[i]);
@@ -896,8 +961,15 @@ void nca_print(nca_ctx_t *ctx) {
 }
 
 static validity_t nca_section_check_external_hash_table(nca_section_ctx_t *ctx, unsigned char *hash_table, uint64_t data_ofs, uint64_t data_len, uint64_t block_size, int full_block) {
-    if (block_size == 0) {
-        /* Block size of 0 is always invalid. */
+    if (block_size == 0 || block_size > 0x4000000) {
+        /* Block size of 0 is always invalid; an absurd value only comes from a
+         * superblock decrypted with the wrong key and would allocate a huge
+         * buffer. Non-power-of-two is legitimate here: PFS0 passes the whole
+         * table size as the block size for its master-hash check. */
+        return VALIDITY_INVALID;
+    }
+    if (data_ofs > ctx->size || data_len > ctx->size - data_ofs) {
+        /* Older engines read past the NCA into the next container entry here. */
         return VALIDITY_INVALID;
     }
     unsigned char cur_hash[0x20];
@@ -936,13 +1008,20 @@ static validity_t nca_section_check_external_hash_table(nca_section_ctx_t *ctx, 
 }
 
 static validity_t nca_section_check_hash_table(nca_section_ctx_t *ctx, uint64_t hash_ofs, uint64_t data_ofs, uint64_t data_len, uint64_t block_size, int full_block) {
-    if (block_size == 0) {
+    if (block_size == 0 || block_size > 0x4000000) {
         /* Block size of 0 is always invalid. */
         return VALIDITY_INVALID;
     }
-    uint64_t hash_table_size = data_len / block_size;
-    if (data_len % block_size) hash_table_size++;
-    hash_table_size *= 0x20;
+    if (data_ofs > ctx->size || data_len > ctx->size - data_ofs) {
+        return VALIDITY_INVALID;
+    }
+    uint64_t blocks = data_len / block_size;
+    if (data_len % block_size) blocks++;
+    if (blocks > (UINT64_MAX / 0x20)) return VALIDITY_INVALID;
+    uint64_t hash_table_size = blocks * 0x20;
+    if (hash_ofs > ctx->size || hash_table_size > ctx->size - hash_ofs) {
+        return VALIDITY_INVALID;
+    }
     unsigned char *hash_table = malloc(hash_table_size);
     if (hash_table == NULL) {
         fprintf(stderr, "Failed to allocate hash table!\n");
@@ -990,6 +1069,7 @@ static void nca_save_pfs0_file(nca_section_ctx_t *ctx, uint32_t i, filepath_t *d
 
 void nca_process_pfs0_section(nca_section_ctx_t *ctx) {
     pfs0_superblock_t *sb = ctx->pfs0_ctx.superblock;
+
     ctx->superblock_hash_validity = nca_section_check_external_hash_table(ctx, sb->master_hash, sb->hash_table_offset, sb->hash_table_size, sb->hash_table_size, 0);
     if (ctx->tool_ctx->action & ACTION_VERIFY) {
         /* Verify actual PFS0... */
@@ -1151,10 +1231,29 @@ void nca_process_bktr_section(nca_section_ctx_t *ctx) {
     bktr_superblock_t *sb = ctx->bktr_ctx.superblock;
     /* Validate magics. */
     if (sb->relocation_header.magic == MAGIC_BKTR && sb->subsection_header.magic == MAGIC_BKTR) {
-        if (sb->relocation_header.offset + sb->relocation_header.size != sb->subsection_header.offset ||
-            sb->subsection_header.offset + sb->subsection_header.size != ctx->size) {
+        /* Both tables must lie inside the section before any size is used to
+         * allocate: a wrong title key decrypts the superblock into garbage
+         * offsets and used to crash in calloc()/fread(). */
+        if (sb->relocation_header.offset > ctx->size
+            || sb->relocation_header.size > ctx->size - sb->relocation_header.offset
+            || sb->subsection_header.offset > ctx->size
+            || sb->subsection_header.size > ctx->size - sb->subsection_header.offset) {
+            fprintf(stderr, "Invalid BKTR layout! (table out of section; section skipped, header result kept)\n");
+            return;
+        }
+        uint64_t reloc_end = sb->relocation_header.offset + sb->relocation_header.size;
+        uint64_t subsec_end = sb->subsection_header.offset + sb->subsection_header.size;
+        /* 新版累积更新（cumulative update）会把两张表按 0x4000 对齐留 padding，
+           不再严格首尾相接；只有越界/重叠才算真正的畸形。 */
+        if (reloc_end > sb->subsection_header.offset || subsec_end > ctx->size) {
             fprintf(stderr, "Invalid BKTR layout! (section skipped, header result kept)\n");
             return;
+        }
+        ctx->bktr_ctx.subsection_end = subsec_end;
+        if (reloc_end != sb->subsection_header.offset || subsec_end != ctx->size) {
+            fprintf(stderr, "Note: BKTR layout has padding (reloc_end=%012"PRIx64", subsec_off=%012"PRIx64", "
+                            "subsec_end=%012"PRIx64", section=%012"PRIx64"); continuing.\n",
+                    reloc_end, sb->subsection_header.offset, subsec_end, ctx->size);
         }
         /* Allocate space for an extra (fake) relocation entry, to simplify our logic. */
         void *relocs = calloc(1, sb->relocation_header.size + (0x3FF0 / sizeof(uint64_t)) * sizeof(bktr_relocation_entry_t));
@@ -1179,17 +1278,32 @@ void nca_process_bktr_section(nca_section_ctx_t *ctx) {
             exit(EXIT_FAILURE);
         }
 
+        /* [PATCH] 导出解密后的 BKTR 重定位/分段表，便于离线做覆盖率审计 */
+        if (getenv("BKTR_RAW_DIR") != NULL) {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/relocs.bin", getenv("BKTR_RAW_DIR"));
+            FILE *rf = fopen(path, "wb");
+            if (rf) { fwrite(relocs, 1, sb->relocation_header.size, rf); fclose(rf); }
+            snprintf(path, sizeof(path), "%s/subs.bin", getenv("BKTR_RAW_DIR"));
+            FILE *sf = fopen(path, "wb");
+            if (sf) { fwrite(subs, 1, sb->subsection_header.size, sf); fclose(sf); }
+            fprintf(stderr, "[BKTR-RAW] relocs=%llu subs=%llu\n", (unsigned long long)sb->relocation_header.size, (unsigned long long)sb->subsection_header.size);
+        }
         /* NOTE: Setting these variables changes the way fseek/fread work! */
         ctx->bktr_ctx.relocation_block = relocs;
         ctx->bktr_ctx.subsection_block = subs;
 
-        if (ctx->bktr_ctx.subsection_block->total_size != sb->subsection_header.offset) {
+        if (ctx->bktr_ctx.subsection_block->total_size > sb->subsection_header.offset) {
             free(relocs);
             free(subs);
             ctx->bktr_ctx.relocation_block = NULL;
             ctx->bktr_ctx.subsection_block = NULL;
             ctx->superblock_hash_validity = VALIDITY_INVALID;
             return;
+        }
+        if (ctx->bktr_ctx.subsection_block->total_size != sb->subsection_header.offset) {
+            fprintf(stderr, "Note: BKTR subsection table total_size=%012"PRIx64" != table offset=%012"PRIx64" (padding); continuing.\n",
+                    ctx->bktr_ctx.subsection_block->total_size, sb->subsection_header.offset);
         }
 
         /* This simplifies logic greatly... */
@@ -1214,7 +1328,7 @@ void nca_process_bktr_section(nca_section_ctx_t *ctx) {
         last_reloc_bucket->entries[last_reloc_bucket->num_entries].virt_offset = ctx->bktr_ctx.relocation_block->total_size;
         last_subsec_bucket->entries[last_subsec_bucket->num_entries].offset = sb->relocation_header.offset;
         last_subsec_bucket->entries[last_subsec_bucket->num_entries].ctr_val = ctx->header->section_ctr_low;
-        last_subsec_bucket->entries[last_subsec_bucket->num_entries + 1].offset = ctx->size;
+        last_subsec_bucket->entries[last_subsec_bucket->num_entries + 1].offset = ctx->bktr_ctx.subsection_end ? ctx->bktr_ctx.subsection_end : ctx->size;
         last_subsec_bucket->entries[last_subsec_bucket->num_entries + 1].ctr_val = 0;
 
         /* Now parse out the romfs stuff. */
@@ -1317,6 +1431,10 @@ void nca_print_ivfc_section(nca_section_ctx_t *ctx) {
         if (i != 0) printf("            Hash Offset:            0x%012"PRIx64"\n", ctx->romfs_ctx.ivfc_levels[i].hash_offset);
         printf("            Hash Block Size:        0x%08"PRIx32"\n", ctx->romfs_ctx.ivfc_levels[i].hash_block_size);
     }
+    if (ctx->tool_ctx->action & ACTION_VERIFY) {
+        printf("        Data Layer (Level %"PRId32") (%s): 数据本体校验\n", IVFC_MAX_LEVEL - 1,
+               GET_VALIDITY_STR(ctx->romfs_ctx.ivfc_levels[IVFC_MAX_LEVEL - 1].hash_validity));
+    }
 }
 
 void nca_print_nca0_romfs_section(nca_section_ctx_t *ctx) {
@@ -1365,6 +1483,10 @@ void nca_print_bktr_section(nca_section_ctx_t *ctx) {
         printf("            Data Size:              0x%012"PRIx64"\n", ctx->bktr_ctx.ivfc_levels[i].data_size);
         if (i != 0) printf("            Hash Offset:            0x%012"PRIx64"\n", ctx->bktr_ctx.ivfc_levels[i].hash_offset);
         printf("            Hash Block Size:        0x%08"PRIx32"\n", ctx->bktr_ctx.ivfc_levels[i].hash_block_size);
+    }
+    if (did_verify) {
+        printf("        Data Layer (Level %"PRId32") (%s): 数据本体校验\n", IVFC_MAX_LEVEL - 1,
+               GET_VALIDITY_STR(ctx->bktr_ctx.ivfc_levels[IVFC_MAX_LEVEL - 1].hash_validity));
     }
 }
 

@@ -4,6 +4,8 @@
 #include "aes.h"
 #include "xci.h"
 #include "nca.h"
+#include "nsp.h"
+#include "hfs0.h"
 
 /* This RSA-PKCS1 public key is only accessible to the gamecard controller. */
 /* However, it (and other XCI keys) can be dumped with a GCD attack on two signatures. */
@@ -31,6 +33,29 @@ static const unsigned char xci_header_pubk[0x100] = {
  * the NSP handler uses. The caller already opened the HFS0 directory; here we
  * only open each NCA at its absolute offset and let nca_process check its
  * signature and section hashes. */
+/* 重新打包的 XCI 把 .tik/.cert 也塞进了 secure 分区。不登记里面的 title key，
+   那些 Titlekey crypto 的 NCA（尤其更新补丁）只会报 Titlekey: Unknown，哈希全 FAIL。
+   这里在遍历 NCA 之前先把 ticket 读出来登记，和 nsp 路径的做法保持一致。 */
+static void xci_register_partition_tickets(hfs0_ctx_t *partition, hactool_ctx_t *tool_ctx) {
+    if (partition->header == NULL) return;
+    unsigned int registered = 0;
+    unsigned int personalized = 0;
+    for (uint32_t i = 0; i < partition->header->num_files; i++) {
+        hfs0_file_entry_t *entry = hfs0_get_file_entry(partition->header, i);
+        char *name = hfs0_get_file_name(partition->header, i);
+        if (entry == NULL || name == NULL) continue;
+        size_t len = strlen(name);
+        if (len < 4 || strcasecmp(name + len - 4, ".tik") != 0) continue;
+        uint64_t entry_start = partition->offset + hfs0_get_header_size(partition->header) + entry->offset;
+        int rc = register_ticket_key(tool_ctx, partition->file, entry_start, entry->size);
+        if (rc > 0) registered++;
+        else if (rc < 0) personalized++;
+    }
+    printf("NSP_TICKETS: %u key(s) registered from tickets\n", registered);
+    printf("NSP_KEYSTATE: registered=%u personalized=%u\n", registered, personalized);
+    fflush(stdout);
+}
+
 static void xci_walk_partition_ncas(hfs0_ctx_t *partition, hactool_ctx_t *tool_ctx) {
     if (partition->header == NULL) return;
     for (uint32_t i = 0; i < partition->header->num_files; i++) {
@@ -41,6 +66,12 @@ static void xci_walk_partition_ncas(hfs0_ctx_t *partition, hactool_ctx_t *tool_c
         if (len < 4 || strcasecmp(name + len - 4, ".nca") != 0) continue;
 
         uint64_t entry_start = partition->offset + hfs0_get_header_size(partition->header) + entry->offset;
+
+        if (getenv("HACTOOL_DUMP_GEOM") != NULL) {
+            printf("NSP_NCA_GEOM: %s %llu %llu\n", name,
+                   (unsigned long long)entry_start, (unsigned long long)entry->size);
+            fflush(stdout);
+        }
 
         printf("\nNSP_NCA_BEGIN: %s\n", name);
         fflush(stdout);
@@ -54,6 +85,20 @@ static void xci_walk_partition_ncas(hfs0_ctx_t *partition, hactool_ctx_t *tool_c
         nca.file_size = (size_t)entry->size;
         nca_process(&nca);
         fflush(stdout);
+
+        /* Repacked XCIs carry tickets and may re-encrypt with a different
+         * generation than the ticket wraps; retry before calling it corrupt. */
+        if (nsp_retry_titlekey_with_header_gen(tool_ctx, &nca)) {
+            nca_free_section_contexts(&nca);
+            nca_init(&nca);
+            nca.file = partition->file;
+            nca.tool_ctx = tool_ctx;
+            nca.is_cli_target = true;
+            nca.base_offset = entry_start;
+            nca.file_size = (size_t)entry->size;
+            nca_process(&nca);
+            fflush(stdout);
+        }
         nca_free_section_contexts(&nca);
 
         printf("\nNSP_NCA_END: %s\n", name);
@@ -169,8 +214,9 @@ void xci_process(xci_ctx_t *ctx) {
     }
 
     /* Walk the secure partition's NCAs for per-NCA signature/hash checks, the
-     * same way the NSP walker does. XCI NCAs are standard-crypto (no ticket),
-     * so the title-key generation retry does not apply here. */
+     * same way the NSP walker does. Repacked XCIs can carry tickets, so the
+     * title-key generation retry applies here too. */
+    xci_register_partition_tickets(&ctx->secure_ctx, ctx->tool_ctx);
     xci_walk_partition_ncas(&ctx->secure_ctx, ctx->tool_ctx);
 
 

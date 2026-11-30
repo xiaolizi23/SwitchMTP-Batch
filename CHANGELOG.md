@@ -4,6 +4,34 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.38 — 2026-11-30
+
+### 修复
+
+- **卡带镜像不再把「分层/越界」误判成「内容被修改」**。NCA section 读取改为夹在
+  NCA 自身声明大小与容器条目内，越界 section 直接跳过不哈希；同时打印结构化
+  `NCA_SECTION_GEOM`，Swift 侧按「本体 / 更新 / DLC 授权」分层给出结论，卡带版
+  不再判红。
+- **XCI 补丁层补上 ticket 换代重试**。`xci.c` 现在与 NSP 一致：哈希失败后按 NCA 头
+  key generation 重解 titlekey 再验一遍，并打印 `NSP_KEYSTATE`；修掉了某真实
+  XCI 第 9 个 NCA 的段错误。
+- **hactool 边界加固**：缺 titlekey 时熔断跳过 section；BKTR/IVFC 表越界、块大小
+  异常、乘法溢出均先校验再读，坏 superblock 不再崩溃。
+- **BKTR 补丁分区离线不再冒充「内容损坏」**：缺本体 RomFS 时只验到 NCA 头部，
+  标为「补丁内容待实机确认」。
+- **同组多份本体约束**：勾选第二份本体会自动取消其余本体，批量全选/仅可选也会
+  归一；生成安装计划时再兜底过滤，保证每组只发一份本体；组详情加「多份本体」
+  橙色提示。
+- **详情页新增「内容层 / 卡带分层」**：按 NCA Title ID 聚合本体、更新、DLC 授权
+  的 NCA 数与字节；越界 NCA 单独说明由更新层补齐。
+- 文案口径收敛：无 CNMT 证据时不再写「被修改/篡改」，改为「与自身签名清单不一致，
+  可能是重打包、传输损坏或镜像没导全」。
+
+### 文档
+
+- 新增 `docs/PACKAGE_CHECK_LESSONS.md`：卡带分层、header_key 与 titlekey 的区别、
+  BKTR 离线验证边界、版本号优先读 NACP、安装后不要逐字节比对等口径。
+
 ## 1.7.37 — 2026-11-29
 
 ### 修复

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include "types.h"
 #include "utils.h"
+#include "nca.h"
 
 typedef struct {
     FILE *file;
@@ -25,5 +26,19 @@ typedef struct {
  *   NSP_RESULT: <processed> nca(s), <skipped> skipped
  */
 void nsp_process(nsp_ctx_t *ctx);
+
+/* Decrypts the title key wrapped in a .tik entry and registers it in the
+ * keyset, so Titlekey-crypto NCAs (and update/patch NCAs) can be decrypted.
+ * Returns 1 on success, 0 when the ticket is console-personalized, -1 on error.
+ * Shared with the XCI walker: a repacked XCI carries .tik/.cert inside its
+ * secure partition, and without registering those tickets its NCAs report
+ * "Titlekey: Unknown" and every hash check fails. */
+int register_ticket_key(hactool_ctx_t *tool_ctx, FILE *file, uint64_t offset, uint64_t size);
+
+/* Retries an already-processed NCA whose section hashes failed, using the
+ * key generation in the NCA header instead of the ticket's. Returns 1 when a
+ * replacement key was installed (caller must re-run nca_process), 0 otherwise.
+ * Used by both the NSP and XCI walkers. */
+int nsp_retry_titlekey_with_header_gen(hactool_ctx_t *tool_ctx, nca_ctx_t *nca);
 
 #endif

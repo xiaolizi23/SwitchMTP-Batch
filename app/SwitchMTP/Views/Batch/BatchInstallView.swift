@@ -974,6 +974,7 @@ struct BatchInstallSheet: View {
                                 .foregroundStyle(verdictColor(group.verdict))
                             if group.hasBlocked { badge("含阻止项", color: .red) }
                             if group.hasCaution { badge("需注意", color: .orange) }
+                            if group.hasEditionConflict { badge("多份本体", color: .orange) }
                         }
                         Text(group.name)
                             .font(.system(size: 15, weight: .semibold))
@@ -994,6 +995,16 @@ struct BatchInstallSheet: View {
                         }
                     }
                     Spacer(minLength: 0)
+                }
+
+                if let conflict = group.editionConflictText {
+                    Text(conflict)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.10)))
                 }
 
                 Divider()
@@ -1195,11 +1206,24 @@ struct BatchInstallSheet: View {
             detailRow("基础 ID", package.baseTitleID ?? "—")
             detailRow("版本", versionLabel(package))
             detailRow("NCA 数量", package.report.map { "\($0.ncaCount)" } ?? "—")
+            if !package.contentLayers.isEmpty {
+                detailRow("内容层", layerText(package))
+            }
+            if package.layeredNCACount > 0 {
+                detailRow("卡带分层", "\(package.layeredNCACount) 个 NCA 的分区尾部由更新层补齐")
+            }
             detailRow("TICKET", (package.report?.hasTicket ?? false) ? "有" : "无")
             detailRow("CNMT", (package.report?.hasCnmt ?? false) ? "有" : "无")
             detailRow("深度检查", deepCheckText(package))
         }
         .font(.system(size: 10))
+    }
+
+    /// 详情页的分层说明：本体 / 更新 / DLC 授权分别占多少，镜像字节与
+    /// 主机安装占用的差异由此可解释。
+    private func layerText(_ package: InstallPackage) -> String {
+        package.contentLayers.map { "\($0.label) \($0.sizeText)（\($0.ncaCount) NCA）" }
+            .joined(separator: " · ")
     }
 
     /// 版本展示优先级：包内 NACP 点分版本 → 文件名手写点分串兜底 → 内部 build 号。

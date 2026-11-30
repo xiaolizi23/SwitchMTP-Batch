@@ -56,6 +56,10 @@ struct NCADTO: Codable, Sendable {
     var contentUnconfirmed: Bool
     var partialHash: Bool
     var failedLevels: [Int]
+    /// Optional so caches written before the layered-cartridge work still decode.
+    var titleID: String?
+    var contentLabel: String?
+    var sectionsBeyondEOF: [Int]?
 }
 
 struct CachedDeepResult: Codable, Sendable {
@@ -131,7 +135,10 @@ final class DeepCheckCache {
                     levelHashFail: nca.levelHashFail,
                     contentUnconfirmed: nca.contentUnconfirmed,
                     partialHash: nca.partialHash,
-                    failedLevels: nca.failedLevels)
+                    failedLevels: nca.failedLevels,
+                    titleID: nca.titleID,
+                    contentLabel: nca.contentLabel,
+                    sectionsBeyondEOF: nca.sectionsBeyondEOF)
             },
             checkedAt: Date(),
             keyset: keyset,
@@ -158,6 +165,9 @@ final class DeepCheckCache {
             nca.contentUnconfirmed = dto.contentUnconfirmed
             nca.partialHash = dto.partialHash
             nca.failedLevels = dto.failedLevels
+            nca.titleID = dto.titleID
+            nca.contentLabel = dto.contentLabel
+            nca.sectionsBeyondEOF = dto.sectionsBeyondEOF ?? []
             return nca
         }
         let deepNotes = cached.notes.map {

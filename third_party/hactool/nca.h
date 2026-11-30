@@ -37,6 +37,7 @@ typedef struct {
     bktr_subsection_block_t *subsection_block;
     ivfc_level_ctx_t ivfc_levels[IVFC_MAX_LEVEL];
     uint64_t romfs_offset;
+    uint64_t subsection_end; /* Physical end of the subsection table (padding included). */
     romfs_hdr_t header;
     romfs_direntry_t *directories;
     romfs_fentry_t *files;
@@ -152,6 +153,7 @@ typedef struct {
     uint64_t base_offset; /* Byte offset of the owning NCA inside that file. */
     uint64_t offset;
     uint64_t size;
+    uint64_t nca_size; /* Size actually available for this NCA (declared size clamped to the container entry). */
     uint32_t section_num;
     nca_fs_header_t *header;
     int is_decrypted;

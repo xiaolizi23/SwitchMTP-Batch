@@ -91,6 +91,7 @@ typedef struct {
     int append_section_types;
     int suppress_keydata_output;
     int has_cli_titlekey;
+    int cli_titlekey_plain;
     unsigned char cli_titlekey[0x10];
     unsigned char dec_cli_titlekey[0x10];
     known_titlekeys_t known_titlekeys;

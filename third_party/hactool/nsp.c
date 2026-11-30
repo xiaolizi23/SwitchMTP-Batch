@@ -40,8 +40,33 @@ static int derive_titlekey_with_gen(hactool_ctx_t *tool_ctx, unsigned char gen, 
     return 1;
 }
 
-static int ends_with_nca(const char *name, size_t len) {
-    return len >= 4 && strcasecmp(name + len - 4, ".nca") == 0;
+/* An NCA whose content hashes fail can be a stale ticket key generation
+ * rather than corrupt data: repackers wrap the title key with one generation
+ * while re-encrypting content with the header's. Re-derive with the header's
+ * generation and let the caller re-run nca_process. Shared by the NSP and XCI
+ * walkers; returns 1 when the key was replaced. */
+int nsp_retry_titlekey_with_header_gen(hactool_ctx_t *tool_ctx, nca_ctx_t *nca) {
+    int hash_bad = 0;
+    for (unsigned int s = 0; s < 4; s++) {
+        if (nca->section_contexts[s].header != NULL &&
+            nca->section_contexts[s].superblock_hash_validity == VALIDITY_INVALID) {
+            hash_bad = 1;
+        }
+    }
+    if (!hash_bad || !nca->has_rights_id) return 0;
+
+    ticket_record_t *rec = ticket_record_for(nca->header.rights_id);
+    if (rec == NULL || rec->gen == nca->crypto_type) return 0;
+
+    unsigned char alt[0x10];
+    if (!derive_titlekey_with_gen(tool_ctx, nca->crypto_type, rec->cipher, alt)) return 0;
+    settings_replace_decrypted_titlekey(&tool_ctx->settings, rec->rights_id, alt);
+    printf("NSP_NCA_RETRY: keygen %u -> %u\n", (unsigned int)rec->gen, (unsigned int)nca->crypto_type);
+    fflush(stdout);
+    return 1;
+}
+
+static int ends_with_nca(const char *name, size_t len) {    return len >= 4 && strcasecmp(name + len - 4, ".nca") == 0;
 }
 
 static int ends_with_tik(const char *name, size_t len) {
@@ -53,7 +78,7 @@ static int ends_with_tik(const char *name, size_t len) {
  * with nothing but prod.keys + the package itself. Registering the ticket key
  * gives hactool the same footing, so "-t nsp -y" can verify hashes without the
  * user also having to supply a matching title.keys. */
-static int register_ticket_key(hactool_ctx_t *tool_ctx, FILE *file, uint64_t offset, uint64_t size) {
+int register_ticket_key(hactool_ctx_t *tool_ctx, FILE *file, uint64_t offset, uint64_t size) {
     unsigned char buf[0x2C0];
     uint32_t sig_type;
     size_t sig_size, block_ofs, key_ofs, rights_ofs;
@@ -111,6 +136,17 @@ static int register_ticket_key(hactool_ctx_t *tool_ctx, FILE *file, uint64_t off
         aes_decrypt(aes, dec, buf + key_ofs, 0x10);
         free_aes_ctx(aes);
         settings_add_decrypted_titlekey(&tool_ctx->settings, buf + rights_ofs, dec);
+        if (getenv("HACTOOL_DUMP_TK") != NULL) {
+            printf("NSP_TICKETKEY: rights=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x gen=%u key=%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x\n",
+                   buf[rights_ofs+0], buf[rights_ofs+1], buf[rights_ofs+2], buf[rights_ofs+3],
+                   buf[rights_ofs+4], buf[rights_ofs+5], buf[rights_ofs+6], buf[rights_ofs+7],
+                   buf[rights_ofs+8], buf[rights_ofs+9], buf[rights_ofs+10], buf[rights_ofs+11],
+                   buf[rights_ofs+12], buf[rights_ofs+13], buf[rights_ofs+14], buf[rights_ofs+15],
+                   keygen,
+                   dec[0], dec[1], dec[2], dec[3], dec[4], dec[5], dec[6], dec[7],
+                   dec[8], dec[9], dec[10], dec[11], dec[12], dec[13], dec[14], dec[15]);
+            fflush(stdout);
+        }
 
         if (g_ticket_count < sizeof(g_tickets)/sizeof(g_tickets[0])) {
             ticket_record_t *rec = &g_tickets[g_ticket_count++];
@@ -251,32 +287,16 @@ void nsp_process(nsp_ctx_t *ctx) {
          * the title key and re-verifies in memory; it writes no large file, so
          * there is deliberately no size cap (an 11 GB Overcooked main NCA was
          * previously skipped here and misreported as corrupt). */
-        int hash_bad = 0;
-        for (unsigned int s = 0; s < 4; s++) {
-            if (nca.section_contexts[s].header != NULL &&
-                nca.section_contexts[s].superblock_hash_validity == VALIDITY_INVALID) {
-                hash_bad = 1;
-            }
-        }
-        if (hash_bad && nca.has_rights_id) {
-            ticket_record_t *rec = ticket_record_for(nca.header.rights_id);
-            if (rec != NULL && rec->gen != nca.crypto_type) {
-                unsigned char alt[0x10];
-                if (derive_titlekey_with_gen(ctx->tool_ctx, nca.crypto_type, rec->cipher, alt)) {
-                    settings_replace_decrypted_titlekey(&ctx->tool_ctx->settings, rec->rights_id, alt);
-                    printf("NSP_NCA_RETRY: keygen %u -> %u\n", (unsigned int)rec->gen, (unsigned int)nca.crypto_type);
-                    fflush(stdout);
-                    nca_free_section_contexts(&nca);
-                    nca_init(&nca);
-                    nca.file = ctx->file;
-                    nca.tool_ctx = ctx->tool_ctx;
-                    nca.is_cli_target = true;
-                    nca.base_offset = entry_start;
-                    nca.file_size = (size_t)entry_size;
-                    nca_process(&nca);
-                    fflush(stdout);
-                }
-            }
+        if (nsp_retry_titlekey_with_header_gen(ctx->tool_ctx, &nca)) {
+            nca_free_section_contexts(&nca);
+            nca_init(&nca);
+            nca.file = ctx->file;
+            nca.tool_ctx = ctx->tool_ctx;
+            nca.is_cli_target = true;
+            nca.base_offset = entry_start;
+            nca.file_size = (size_t)entry_size;
+            nca_process(&nca);
+            fflush(stdout);
         }
         nca_free_section_contexts(&nca);
         printf("\nNSP_NCA_END: %s\n", name);
