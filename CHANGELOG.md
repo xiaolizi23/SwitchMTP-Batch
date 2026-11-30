@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.44 — 2026-11-30
+
+### 修复
+
+- **自动化夹具不再污染真实批量清单**：带
+  `SWITCHMTP_BATCH_TEST_FOLDER` 的测试启动不再把临时文件夹写进
+  `batchInstallRecentRoots`。此前测试用的 `/tmp/switchfix` 会在下一次正常启动时被
+  当成导入来源，里面 315 字节的合成 NSP 与真实游戏共用 Title ID，看起来像游戏被
+  重复复制了一份。
+- 启动时忽略已经消失的 `/tmp`、`/private/tmp`、系统临时目录根，避免测试留下的空
+  导入来源长期占着清单。
+
 ## 1.7.43 — 2026-11-30
 
 ### 变更

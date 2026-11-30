@@ -135,8 +135,20 @@ final class BatchInstallModel: ObservableObject {
 
     init(manager: MTPManager) {
         self.manager = manager
+        // A fixture launched from /tmp must not leave its folder in the real
+        // recent-roots list. Drop already-vanished temp roots as well: those
+        // are almost always leftovers from an AX/computer-use run, and rescan
+        // would otherwise keep an empty source around forever.
         self.roots = (UserDefaults.standard.stringArray(forKey: recentRootsKey) ?? [])
             .map { URL(fileURLWithPath: $0) }
+            .filter { url in
+                let path = url.path
+                let isTemporary = path == "/tmp" || path.hasPrefix("/tmp/")
+                    || path == "/private/tmp" || path.hasPrefix("/private/tmp/")
+                    || path.hasPrefix(NSTemporaryDirectory())
+                guard isTemporary else { return true }
+                return FileManager.default.fileExists(atPath: path)
+            }
         let stored = UserDefaults.standard.string(forKey: keySetPathKey)
         self.keySetPath = stored
         refreshKeySetState()
@@ -447,6 +459,10 @@ final class BatchInstallModel: ObservableObject {
     }
 
     private func persistRoots() {
+        // Test fixtures are launched with a temp folder on purpose; writing it
+        // into UserDefaults would make the next normal launch reopen the test
+        // fixture and show its synthetic packages as duplicates.
+        guard !MTPManager.isUITestFixture else { return }
         UserDefaults.standard.set(roots.map(\.path), forKey: recentRootsKey)
     }
 
