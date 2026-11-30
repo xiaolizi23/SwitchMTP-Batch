@@ -1089,7 +1089,10 @@ final class BatchInstallModel: ObservableObject {
                             package.deepState = result.state
                             package.deepNCAs = result.ncas
                             package.displayVersion = result.displayVersion
-                            package.notes.append(contentsOf: result.notes)
+                            // Deep notes belong to the latest pass. Appending
+                            // them again on every recheck stacked duplicate
+                            // "内容无法确认" blocks in the detail pane.
+                            package.notes = (package.report?.issues ?? []) + result.notes
                             // The colour is now derived from (quick, deep) together;
                             // mutating quickVerdict here used to hide a failed deep
                             // pass behind a stale "通过" label.

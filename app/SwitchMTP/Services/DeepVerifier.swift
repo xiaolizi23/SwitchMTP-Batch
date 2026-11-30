@@ -330,7 +330,7 @@ enum DeepVerifier {
 
         if let unconfirmed = inner.ncas.first(where: { $0.contentUnconfirmed }) {
             notes.insert(.init(severity: .warning, title: "内容无法确认",
-                               detail: "包内没有 CNMT 清单，而引擎在 \(unconfirmed.name) 的 RomFS 层级表上报了不一致"
+                               detail: "本次没有可对照的 CNMT 逐 NCA 哈希结论，而引擎在 \(unconfirmed.name) 的 RomFS 层级表上报了不一致"
                                    + levelDetail(unconfirmed)
                                    + "。签名成立，但内容是否逐字节完整无法判定；建议按 DBI 实际安装结果为准（DBI 只验签，不看内容哈希，它能装不代表内容没改过）。"), at: 1)
             return DeepResult(state: .unavailable, notes: notes, detail: "内容无法确认", ncas: checks)
@@ -601,7 +601,7 @@ enum DeepVerifier {
         if let first = checks.first(where: { $0.contentUnconfirmed }) {
             return DeepResult(state: .unavailable, notes: [
                 .init(severity: .warning, title: "内容无法确认",
-                      detail: "包内没有 CNMT 清单，而引擎在 \(first.name) 的 RomFS 层级表上报了不一致"
+                      detail: "本次没有可对照的 CNMT 逐 NCA 哈希结论，而引擎在 \(first.name) 的 RomFS 层级表上报了不一致"
                           + levelDetail(first)
                           + "。签名成立，但内容是否逐字节完整无法判定；建议按 DBI 实际安装结果为准（DBI 只验签，不看内容哈希，它能装不代表内容没改过）。")
             ], detail: "内容无法确认", ncas: checks)
@@ -814,8 +814,8 @@ enum DeepVerifier {
                 results[i].note = "已用同组本体做 base+patch 联合校验：补丁能完整解析，但虚拟 RomFS 的 Level \(levels.isEmpty ? "5" : levels) 数据层哈希对不上。常见于卡带内更新层并非针对该卡版本体生成；签名仍有效，但不能据此判内容损坏，也不能冒充全绿。"
             } else {
                 results[i].note = levels.isEmpty
-                    ? "引擎在 RomFS 层级表上报了不一致，但没有 CNMT 清单可对照，无法判定内容是否完好"
-                    : "引擎只在 RomFS IVFC Level \(levels) 上报了不一致（其余层级与 Superblock 均通过），但没有 CNMT 清单可对照，无法判定内容是否完好"
+                    ? "引擎在 RomFS 层级表上报了不一致，但本次没有可对照的 CNMT 逐 NCA 哈希结论，无法判定内容是否完好"
+                    : "引擎只在 RomFS IVFC Level \(levels) 上报了不一致（其余层级与 Superblock 均通过），但本次没有可对照的 CNMT 逐 NCA 哈希结论，无法判定内容是否完好"
             }
         }
         return results

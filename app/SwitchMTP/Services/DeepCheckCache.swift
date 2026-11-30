@@ -152,7 +152,10 @@ final class DeepCheckCache {
     /// Restore a cached result into a package's deep state. The notes the quick
     /// structural pass wrote this scan are kept; the cached deep notes are appended.
     func apply(_ cached: CachedDeepResult, to package: inout InstallPackage) {
-        let quickNotes = package.notes
+        // `package.notes` can already contain a previous deep result when a
+        // cache is re-applied after a rescan. Take the structural issues from
+        // the report instead so old deep notes are not stacked again.
+        let quickNotes = package.report?.issues ?? package.notes
         package.deepState = DeepCheckState(rawValue: cached.state) ?? .unavailable
         package.deepNCAs = cached.ncas.map { dto in
             var nca = DeepVerifier.NCACheck(name: dto.name)
