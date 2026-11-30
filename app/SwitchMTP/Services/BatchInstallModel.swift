@@ -394,6 +394,13 @@ final class BatchInstallModel: ObservableObject {
     func clearAll() {
         scanToken?.cancel()
         scanToken = nil
+        // Clearing the list is the user's only "start over" gesture. The deep
+        // conclusions used to survive here and be re-applied after the next
+        // scan, which made the deep-check button permanently say "already
+        // checked". Drop them together with the rows.
+        DeepCheckCache.shared.invalidateAll()
+        deepRemainingJobs = []
+        deepCheckPaused = false
         packages = []
         groups = []
         titleIcons = [:]
@@ -859,13 +866,50 @@ final class BatchInstallModel: ObservableObject {
             return
         }
 
-        let targets = deepPool().filter { $0.deepState == .notRun }
-
-        if targets.isEmpty {
-            setBanner("所选项目都已深度检查过；清空列表重新扫描后可再跑一遍。", isError: false)
+        let pool = deepPool()
+        guard !pool.isEmpty else {
+            setBanner("当前没有可深度检查的项目。", isError: false)
             return
         }
+        let targets = pool.filter { $0.deepState == .notRun }
 
+        // A second click after everything is concluded means "run it again".
+        // Clearing the list is no longer required: that path used to re-apply
+        // the same cached conclusions after a rescan.
+        if targets.isEmpty {
+            startDeepCheck(targets: pool, keyPath: keyPath, force: true)
+            return
+        }
+        startDeepCheck(targets: targets, keyPath: keyPath, force: false)
+    }
+
+    /// Forces a deep pass over exactly the given packages, regardless of the
+    /// current selection and of cached conclusions. Used by the per-package and
+    /// per-group context menus.
+    func forceDeepCheck(_ packages: [InstallPackage]) {
+        guard !isDeepChecking, !isScanning else { return }
+        guard let keyPath = keySetPath, keySetLoaded else {
+            setBanner("请先选择有效的 prod.keys。没有密钥时只能做结构检查。", isError: true)
+            return
+        }
+        guard DeepVerifier.hactoolURL != nil else {
+            setBanner("应用内没有找到校验引擎（hactool）。请使用完整安装包。", isError: true)
+            return
+        }
+        let unique = packages.reduce(into: [UUID: InstallPackage]()) { $0[$1.id] = $1 }
+        let targets = Array(unique.values).filter { !$0.isSubmitted }
+        guard !targets.isEmpty else {
+            setBanner("没有可深度检查的项目。", isError: false)
+            return
+        }
+        startDeepCheck(targets: targets, keyPath: keyPath, force: true)
+    }
+
+    private func startDeepCheck(targets: [InstallPackage], keyPath: String, force: Bool) {
+        if force {
+            recheck(targets)
+            setBanner("正在重新深度检查 \(targets.count) 项…", isError: false)
+        }
         deepCheckPaused = false
         deepRemainingJobs = []
         performDeepChecks(keysetPath: keyPath, jobs: DeepCheckRunner.jobs(for: targets)) { [weak self] in

@@ -626,6 +626,15 @@ struct BatchInstallSheet: View {
 
         Button("在访达中显示") { revealInFinder(group.packages.map(\.url)) }
 
+        if !group.packages.allSatisfy(\.isSubmitted) {
+            Button(group.packages.contains { $0.deepState != .notRun }
+                   ? "重新深度检查「\(group.name)」"
+                   : "深度检查「\(group.name)」") {
+                model.forceDeepCheck(group.packages)
+            }
+            .disabled(model.isDeepChecking || model.isScanning)
+        }
+
         Divider()
 
         Button(role: .destructive) {
@@ -847,11 +856,13 @@ struct BatchInstallSheet: View {
 
         Button("在访达中显示") { revealInFinder([package.url]) }
 
-        if package.deepState != .notRun && !package.isSubmitted {
-            Button("重新深度检查") {
-                model.recheck([package])
-                model.runDeepCheck()
+        if !package.isSubmitted {
+            Button(package.deepState == .notRun
+                   ? "深度检查「\(title)」"
+                   : "重新深度检查「\(title)」") {
+                model.forceDeepCheck([package])
             }
+            .disabled(model.isDeepChecking || model.isScanning)
         }
 
         if package.format == .nsz && !package.isSubmitted {
