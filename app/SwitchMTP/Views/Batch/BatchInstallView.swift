@@ -50,14 +50,18 @@ struct BatchInstallSheet: View {
     }
 
     private var deepButtonLabel: String {
-        if model.isDeepChecking && !model.deepCheckPaused {
-            return "暂停 \(model.deepCheckDone)/\(model.deepCheckTotal)"
+        if model.isDeepChecking {
+            return model.deepCheckPaused
+                ? "继续 \(model.deepCheckDone)/\(model.deepCheckTotal)"
+                : "暂停 \(model.deepCheckDone)/\(model.deepCheckTotal)"
         }
         return "深度检查"
     }
 
     private var deepButtonIcon: String {
-        if model.isDeepChecking && !model.deepCheckPaused { return "pause.fill" }
+        if model.isDeepChecking {
+            return model.deepCheckPaused ? "play.fill" : "pause.fill"
+        }
         return "checkmark.shield"
     }
 
@@ -165,8 +169,12 @@ struct BatchInstallSheet: View {
             }
 
             Button {
-                if model.isDeepChecking && !model.deepCheckPaused {
-                    model.pauseDeepCheck()
+                if model.isDeepChecking {
+                    if model.deepCheckPaused {
+                        model.resumeDeepCheck()
+                    } else {
+                        model.pauseDeepCheck()
+                    }
                 } else {
                     model.runDeepCheck()
                 }
@@ -632,7 +640,7 @@ struct BatchInstallSheet: View {
                    : "深度检查「\(group.name)」") {
                 model.forceDeepCheck(group.packages)
             }
-            .disabled(model.isDeepChecking || model.isScanning)
+            .disabled(model.isScanning)
         }
 
         Divider()
@@ -862,7 +870,15 @@ struct BatchInstallSheet: View {
                    : "重新深度检查「\(title)」") {
                 model.forceDeepCheck([package])
             }
-            .disabled(model.isDeepChecking || model.isScanning)
+            .disabled(model.isScanning)
+        }
+
+        let queuedSelection = model.selectedPackages.filter { !$0.isSubmitted }
+        if queuedSelection.count > 1 {
+            Button("深度检查已勾选的 \(queuedSelection.count) 项") {
+                model.forceDeepCheck(queuedSelection)
+            }
+            .disabled(model.isScanning)
         }
 
         if package.format == .nsz && !package.isSubmitted {

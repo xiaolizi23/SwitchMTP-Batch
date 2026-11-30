@@ -58,6 +58,15 @@ final class BatchInstallModel: ObservableObject {
     /// the rest stay queued in `deepRemainingJobs` until resume.
     @Published private(set) var deepCheckPaused = false
     private var deepRemainingJobs: [DeepCheckRunner.Job] = []
+    /// Jobs added from the per-package/group menus while a pass is already
+    /// running. They start as soon as the current pass drains its frozen list,
+    /// so manual checks can be queued one after another instead of being
+    /// silently ignored.
+    private var deepPendingJobs: [DeepCheckRunner.Job] = []
+    /// Every package in the current pass — the frozen list, what is left after
+    /// a pause, and manual additions. Used to reject a per-row recheck request
+    /// for something this pass is already going to verify.
+    private var deepActiveIDs: Set<UUID> = []
 
     @Published var keySetPath: String? = nil {
         didSet { refreshKeySetState() }
@@ -400,6 +409,8 @@ final class BatchInstallModel: ObservableObject {
         // checked". Drop them together with the rows.
         DeepCheckCache.shared.invalidateAll()
         deepRemainingJobs = []
+        deepPendingJobs = []
+        deepActiveIDs = []
         deepCheckPaused = false
         packages = []
         groups = []
@@ -856,7 +867,14 @@ final class BatchInstallModel: ObservableObject {
     /// restored from the on-disk cache — are skipped. The pass can be paused
     /// and resumed from the next unrun package.
     func runDeepCheck() {
-        guard !isDeepChecking, !isScanning else { return }
+        if isDeepChecking {
+            // The header button doubles as pause/resume. Resume is handled
+            // here so a paused pass cannot get stuck behind the isDeepChecking
+            // guard.
+            if deepCheckPaused { resumeDeepCheck() }
+            return
+        }
+        guard !isScanning else { return }
         guard let keyPath = keySetPath, keySetLoaded else {
             setBanner("请先选择有效的 prod.keys。没有密钥时只能做结构检查。", isError: true)
             return
@@ -887,7 +905,7 @@ final class BatchInstallModel: ObservableObject {
     /// current selection and of cached conclusions. Used by the per-package and
     /// per-group context menus.
     func forceDeepCheck(_ packages: [InstallPackage]) {
-        guard !isDeepChecking, !isScanning else { return }
+        guard !isScanning else { return }
         guard let keyPath = keySetPath, keySetLoaded else {
             setBanner("请先选择有效的 prod.keys。没有密钥时只能做结构检查。", isError: true)
             return
@@ -902,6 +920,33 @@ final class BatchInstallModel: ObservableObject {
             setBanner("没有可深度检查的项目。", isError: false)
             return
         }
+
+        if isDeepChecking {
+            let queuedIDs = deepActiveIDs.union(deepPendingJobs.map(\.id))
+            let added = targets.filter { !queuedIDs.contains($0.id) }
+            guard !added.isEmpty else {
+                setBanner("这些项目已经在深度检查队列里。", isError: false)
+                return
+            }
+            recheck(added)
+            let jobs = DeepCheckRunner.jobs(for: added)
+            deepPendingJobs.append(contentsOf: jobs)
+            deepActiveIDs.formUnion(jobs.map(\.id))
+            deepCheckTotal += jobs.count
+            for job in jobs {
+                updatePackage(id: job.id) { package in
+                    package.deepState = .running
+                    package.deepProgress = 0
+                    package.deepPhase = "排队中"
+                }
+            }
+            rebuildGroups()
+            setBanner("已加入深度检查队列：\(added.count) 项（\(deepCheckDone)/\(deepCheckTotal)）"
+                      + (deepCheckPaused ? "；当前已暂停，点「继续」后执行。" : ""),
+                      isError: false)
+            return
+        }
+
         startDeepCheck(targets: targets, keyPath: keyPath, force: true)
     }
 
@@ -912,6 +957,8 @@ final class BatchInstallModel: ObservableObject {
         }
         deepCheckPaused = false
         deepRemainingJobs = []
+        deepPendingJobs = []
+        deepActiveIDs = []
         performDeepChecks(keysetPath: keyPath, jobs: DeepCheckRunner.jobs(for: targets)) { [weak self] in
             guard let self else { return }
             if !self.deepCheckPaused {
@@ -929,12 +976,21 @@ final class BatchInstallModel: ObservableObject {
 
     /// Continues a paused deep pass with the packages left unrun.
     func resumeDeepCheck() {
-        guard !isDeepChecking, !deepRemainingJobs.isEmpty else { return }
+        guard isDeepChecking, deepCheckPaused else { return }
+        let remaining = deepRemainingJobs + deepPendingJobs
+        if remaining.isEmpty {
+            // Pause was requested but the in-flight package has not finished
+            // yet. Clicking "继续" now simply cancels that request and lets the
+            // pass run on, instead of appearing to do nothing.
+            deepCheckPaused = false
+            return
+        }
         guard let keyPath = keySetPath, keySetLoaded else { return }
-        let remaining = deepRemainingJobs
         deepRemainingJobs = []
+        deepPendingJobs = []
         deepCheckPaused = false
-        performDeepChecks(keysetPath: keyPath, jobs: remaining) { [weak self] in
+        isDeepChecking = false
+        performDeepChecks(keysetPath: keyPath, jobs: remaining, continuation: true) { [weak self] in
             guard let self else { return }
             if !self.deepCheckPaused {
                 self.setBanner(self.deepSummary(), isError: false)
@@ -978,13 +1034,17 @@ final class BatchInstallModel: ObservableObject {
 
     private func performDeepChecks(keysetPath: String,
                                    jobs: [DeepCheckRunner.Job],
+                                   continuation: Bool = false,
                                    completion: @escaping () -> Void) {
         guard !jobs.isEmpty, !isDeepChecking else { completion(); return }
         guard let hactool = DeepVerifier.hactoolURL else { completion(); return }
 
         isDeepChecking = true
-        deepCheckDone = 0
-        deepCheckTotal = jobs.count
+        deepActiveIDs.formUnion(jobs.map(\.id))
+        if !continuation {
+            deepCheckDone = 0
+            deepCheckTotal = jobs.count
+        }
         // Mark every queued job as running up front so each row shows its live
         // progress bar and percentage as soon as the pass starts. The state used
         // to stay `.notRun` until the result arrived, which hid the in-flight
@@ -1050,27 +1110,54 @@ final class BatchInstallModel: ObservableObject {
                             }
                         }
                         self.deepCheckDone += 1
+                        self.deepActiveIDs.remove(job.id)
                     }
                 })
 
             DispatchQueue.main.async {
                 if self.deepCheckPaused {
-                    // Reset the untouched jobs back to unchecked so their rows do
-                    // not sit on a stuck "running" state; resume picks them up.
-                    for job in remaining {
+                    // Reset everything still unrun — including jobs queued
+                    // while this pass was running — so none of the rows sit on
+                    // a stuck "running" state; resume picks them up.
+                    let left = remaining + self.deepPendingJobs
+                    self.deepPendingJobs = []
+                    for job in left {
                         self.updatePackage(id: job.id) { package in
                             package.deepState = .notRun
                             package.deepProgress = 0
                             package.deepPhase = nil
                         }
                     }
-                    self.deepRemainingJobs = remaining
-                } else {
-                    self.deepRemainingJobs = []
+                    self.deepRemainingJobs = left
+                    // Keep the pass marked active while paused so the header
+                    // button stays "继续 done/total"; otherwise the label
+                    // falls back to "深度检查" and a click starts a new pass
+                    // (losing the accumulated progress).
+                    self.isDeepChecking = !left.isEmpty
+                    if left.isEmpty { self.deepCheckPaused = false }
+                    self.rebuildGroups()
+                    completion()
+                    return
                 }
+
+                self.deepRemainingJobs = []
+                let pending = self.deepPendingJobs
+                self.deepPendingJobs = []
+                self.deepActiveIDs = []
                 self.isDeepChecking = false
                 self.rebuildGroups()
-                completion()
+
+                if pending.isEmpty {
+                    completion()
+                } else {
+                    // A manual package/group check arrived while the previous
+                    // pass was running. Continue with it instead of dropping
+                    // the request; total already includes the queued jobs.
+                    self.performDeepChecks(keysetPath: keysetPath,
+                                           jobs: pending,
+                                           continuation: true,
+                                           completion: completion)
+                }
             }
         }
     }
