@@ -328,6 +328,19 @@ struct InstallPackage: Identifiable, Sendable {
             .joined(separator: " · ")
     }
 
+    /// Type badge shown in the list. A cartridge image can legitimately hold
+    /// a base, an update layer and DLC tickets at once; calling that just
+    /// “本体” hides most of the file, while “更新” is simply wrong. Keep the
+    /// badge honest without spending the whole row on three layer names — the
+    /// detail pane already spells the bytes out.
+    var contentTypeLabel: String {
+        let kinds = Set(contentLayers.map(\.kind))
+        if kinds.contains(.base), kinds.count >= 2 {
+            return format.isCartridgeImage ? "卡带完整包" : "多内容包"
+        }
+        return contentType.displayName
+    }
+
     /// The colour the row should use, after merging the two independent axes:
     /// installability (structure + hash failure) and authenticity (signature).
     ///

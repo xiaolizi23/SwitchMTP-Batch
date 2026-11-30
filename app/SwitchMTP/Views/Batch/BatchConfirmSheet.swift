@@ -87,7 +87,7 @@ struct BatchConfirmSheet: View {
                                     .font(.system(size: 10))
                                     .help("NSZ/XCZ 压缩包：applet（相册/hbmenu）模式下需在主机端解压，可能被 DBI 拒绝；建议 title 模式启动 DBI。")
                             }
-                            Text(package.contentType.displayName)
+                            Text(package.contentTypeLabel)
                                 .font(.system(size: 9, weight: .bold))
                                 .padding(.horizontal, 5).padding(.vertical, 1)
                                 .background(Capsule().fill(Color.secondary.opacity(0.12)))

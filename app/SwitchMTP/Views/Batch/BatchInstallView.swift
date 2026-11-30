@@ -783,7 +783,7 @@ struct BatchInstallSheet: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityIdentifier("package-checkbox-\(package.id.uuidString)")
 
-            Text(package.contentType.displayName)
+            Text(package.contentTypeLabel)
                 .font(.system(size: 9, weight: .bold))
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(Capsule().fill(typeColor(package.contentType).opacity(0.16)))
@@ -1066,7 +1066,7 @@ struct BatchInstallSheet: View {
                         .font(.system(size: 11, weight: .semibold))
                     ForEach(group.packages) { package in
                         HStack(spacing: 6) {
-                            Text(package.contentType.displayName)
+                            Text(package.contentTypeLabel)
                                 .font(.system(size: 9, weight: .bold))
                                 .padding(.horizontal, 5).padding(.vertical, 1)
                                 .background(Capsule().fill(typeColor(package.contentType).opacity(0.16)))
@@ -1121,7 +1121,7 @@ struct BatchInstallSheet: View {
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        Text(package.contentType.displayName)
+                        Text(package.contentTypeLabel)
                             .font(.system(size: 10, weight: .bold))
                             .padding(.horizontal, 7).padding(.vertical, 2)
                             .background(Capsule().fill(typeColor(package.contentType).opacity(0.16)))

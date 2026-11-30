@@ -4,6 +4,19 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.46 — 2026-11-30
+
+### 修复
+
+- **含本体+更新层的卡带镜像不再被标成“更新”**：XCI 卡带镜像的 secure 分区可能
+  同时带本体、更新层和 DLC 授权，但 CNMT 文件名常被哈希化，旧逻辑只能取到票据里的
+  更新 Title ID，于是整包被归为更新、名称加上 `-update`，还会从「仅本体」筛选里消失。
+  现在优先采用真正的本体 CNMT；CNMT 名被哈希时，仅在“卡带镜像 + 票据确为更新 +
+  文件名给出同一基础 ID”的情况下采用文件名里的本体 ID。普通更新 NSP 仍判更新。
+- **清单类型标识能表达混合内容**：深度检查看到本体、更新、DLC 授权多层同包时，
+  类型胶囊显示「卡带完整包」（非卡带容器显示「多内容包」），不再被迫只写一个类型；
+  详情里的内容层字节仍逐层列出。
+
 ## 1.7.45 — 2026-11-30
 
 ### 修复

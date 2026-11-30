@@ -41,7 +41,10 @@ enum PackageInspector {
             } else {
                 try inspectPackage(reader, report: &report)
             }
-            report.titleID = titleIDFrom(names: report.entries.map(\.name))
+            report.titleID = titleIDForContainer(
+                names: report.entries.map(\.name),
+                fileName: url.lastPathComponent,
+                format: format)
                 ?? titleIDFromFileName(url.lastPathComponent)
             if let id = report.titleID {
                 report.contentType = contentType(for: id, fileName: url.lastPathComponent)
@@ -292,6 +295,56 @@ enum PackageInspector {
     }
 
     // MARK: - Title ID / version / type
+
+    /// Chooses the identity of a whole container. A cartridge image often
+    /// carries a base image plus a small update layer, and its ticket belongs
+    /// to the update title (`…0800`). Picking that ticket first used to label
+    /// the entire cartridge as an update. Prefer a real base CNMT when the
+    /// container exposes one; when CNMT names are hashed, accept the base ID
+    /// from the file name only if it is the base of the update ticket, i.e.
+    /// this really is a base+update cartridge rather than an update-only NSP.
+    static func titleIDForContainer(names: [String],
+                                    fileName: String,
+                                    format: PackageFormat) -> String? {
+        var cnmtIDs: [String] = []
+        for name in names {
+            if let id = firstCapture(pattern: #"([0-9A-Fa-f]{16})\.cnmt\.nca"#, in: name) {
+                let upper = id.uppercased()
+                if isValidTitleID(upper), !cnmtIDs.contains(upper) { cnmtIDs.append(upper) }
+            }
+        }
+        if !cnmtIDs.isEmpty {
+            if let base = cnmtIDs.first(where: { contentType(for: $0, fileName: fileName) == .base }) {
+                return base
+            }
+            return cnmtIDs[0]
+        }
+
+        var ticketID: String?
+        for name in names {
+            if let id = firstCapture(pattern: #"([0-9A-Fa-f]{16})[0-9A-Fa-f]{0,16}\.tik"#, in: name) {
+                let upper = id.uppercased()
+                if isValidTitleID(upper) { ticketID = upper; break }
+            }
+        }
+        if let ticketID {
+            if format.isCartridgeImage,
+               contentType(for: ticketID, fileName: fileName) == .update,
+               let nameID = titleIDFromFileName(fileName),
+               contentType(for: nameID, fileName: fileName) == .base,
+               baseTitleID(for: ticketID) == nameID {
+                return nameID
+            }
+            return ticketID
+        }
+        return titleIDFromFileName(fileName)
+    }
+
+    /// The application ID behind an update/DLC ID (`…0800` → `…0000`).
+    static func baseTitleID(for titleID: String) -> String? {
+        guard let value = UInt64(titleID, radix: 16) else { return nil }
+        return String(format: "%016llX", value & ~0x1FFF)
+    }
 
     /// Extracts the title ID from NCA/ticket names.
     ///
