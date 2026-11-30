@@ -11,28 +11,71 @@
 // because its mtime and/or container entry table differ, so a stale green
 // verdict is never handed to the swapped-in package.
 
+import Darwin
 import Foundation
 
-/// Cheap identity fingerprint for one package. Uses only stat(2) plus the
-/// entry table the structural pass already parsed; no package bytes are read
-/// here.
+/// Cheap identity fingerprint for one package. Uses stat(2) plus the entry
+/// table the structural pass already parsed; no package bytes are read here.
+///
+/// `mtime` is kept at nanosecond resolution and `ctime`/`inode` are included
+/// because a same-size file can be replaced within the same second on APFS.
+/// The old second-resolution key would then hand the replacement the previous
+/// file's verdict. Writing the file always bumps ctime, so a swap cannot keep
+/// both keys equal.
 struct PackageFingerprint: Equatable, Sendable {
     let size: Int64
-    let mtime: Int64
+    let mtimeNS: Int64
+    let ctimeNS: Int64
+    let inode: UInt64
     let entryKey: String
 
-    var cacheKey: String { "\(size)|\(mtime)|\(entryKey)" }
+    var cacheKey: String { "\(size)|\(mtimeNS)|\(ctimeNS)|\(inode)|\(entryKey)" }
+
+    /// Pre-1.7.43 key: size + second-resolution mtime + entry table. Kept only
+    /// so an unchanged file can reuse the conclusion it had before the
+    /// fingerprint was strengthened; lookup migrates it to `cacheKey`.
+    var legacyCacheKey: String {
+        "\(size)|\(mtimeNS / 1_000_000_000)|\(entryKey)"
+    }
 
     static func make(for package: InstallPackage) -> PackageFingerprint? {
         guard let report = package.report else { return nil }
-        let values = try? package.url.resourceValues(
-            forKeys: [.fileSizeKey, .contentModificationDateKey])
-        let size = values?.fileSize.map(Int64.init) ?? package.fileSize
-        let mtime = Int64((values?.contentModificationDate ?? .now).timeIntervalSince1970)
         let entryKey = report.entries
             .map { "\($0.name):\($0.offset):\($0.size)" }
             .joined(separator: ",")
-        return PackageFingerprint(size: size, mtime: mtime, entryKey: entryKey)
+
+        var info = stat()
+        let statOK = package.url.withUnsafeFileSystemRepresentation { path -> Bool in
+            guard let path else { return false }
+            return stat(path, &info) == 0
+        }
+
+        if statOK {
+            let mtime = Int64(info.st_mtimespec.tv_sec) * 1_000_000_000
+                + Int64(info.st_mtimespec.tv_nsec)
+            let ctime = Int64(info.st_ctimespec.tv_sec) * 1_000_000_000
+                + Int64(info.st_ctimespec.tv_nsec)
+            return PackageFingerprint(size: Int64(info.st_size),
+                                      mtimeNS: mtime,
+                                      ctimeNS: ctime,
+                                      inode: UInt64(info.st_ino),
+                                      entryKey: entryKey)
+        }
+
+        // Fall back to Foundation if stat fails for an exotic mount; the
+        // fingerprint is weaker there, but still includes the entry table.
+        let values = try? package.url.resourceValues(
+            forKeys: [.fileSizeKey, .contentModificationDateKey, .creationDateKey])
+        let attributes = try? FileManager.default.attributesOfItem(atPath: package.url.path)
+        let size = values?.fileSize.map(Int64.init) ?? package.fileSize
+        let mtime = Int64(((values?.contentModificationDate ?? .now).timeIntervalSince1970) * 1_000_000_000)
+        let ctime = Int64(((values?.creationDate ?? .now).timeIntervalSince1970) * 1_000_000_000)
+        let inode = (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
+        return PackageFingerprint(size: size,
+                                  mtimeNS: mtime,
+                                  ctimeNS: ctime,
+                                  inode: inode,
+                                  entryKey: entryKey)
     }
 }
 
@@ -70,6 +113,9 @@ struct CachedDeepResult: Codable, Sendable {
     var ncas: [NCADTO]
     var checkedAt: Date
     var keyset: String
+    /// 结论对应的安装包绝对路径。旧版缓存没有此字段，解码为 nil。
+    /// 用于“忘记此包”时把同一文件在不同指纹下的旧结论一起清掉。
+    var sourcePath: String?
     /// Control NCA NACP 里的点分显示版本；旧版缓存没有此字段，解码为 nil。
     var displayVersion: String?
 }
@@ -93,6 +139,7 @@ final class DeepCheckCache {
             .appendingPathComponent("SwitchMTP Batch", isDirectory: true)
             .appendingPathComponent("DeepCheckCache.json")
         load()
+        prune()
     }
 
     /// Stable fingerprint for the active keyset. Only path + size + mtime are
@@ -108,8 +155,19 @@ final class DeepCheckCache {
     }
 
     func result(for fingerprint: PackageFingerprint, keyset: String) -> CachedDeepResult? {
-        guard let cached = entries[fingerprint.cacheKey], cached.keyset == keyset else { return nil }
-        return cached
+        if let cached = entries[fingerprint.cacheKey], cached.keyset == keyset {
+            return cached
+        }
+        // Migrate a conclusion written under the old weaker key. The file is
+        // still the same object (same size, second-level mtime and entry table),
+        // so keeping it avoids one full re-read after the fingerprint change.
+        if let cached = entries[fingerprint.legacyCacheKey], cached.keyset == keyset {
+            entries.removeValue(forKey: fingerprint.legacyCacheKey)
+            entries[fingerprint.cacheKey] = cached
+            persist()
+            return cached
+        }
+        return nil
     }
 
     func store(state: DeepCheckState,
@@ -118,6 +176,7 @@ final class DeepCheckCache {
                ncas: [DeepVerifier.NCACheck],
                keyset: String,
                displayVersion: String? = nil,
+               sourcePath: String? = nil,
                for fingerprint: PackageFingerprint) {
         let result = CachedDeepResult(
             state: state.rawValue,
@@ -144,9 +203,11 @@ final class DeepCheckCache {
             },
             checkedAt: Date(),
             keyset: keyset,
+            sourcePath: sourcePath,
             displayVersion: displayVersion)
         entries[fingerprint.cacheKey] = result
         persist()
+        if entries.count > 400 { prune() }
     }
 
     /// Restore a cached result into a package's deep state. The notes the quick
@@ -182,8 +243,49 @@ final class DeepCheckCache {
         }
         package.notes = quickNotes + deepNotes
         package.displayVersion = cached.displayVersion
+        package.deepCheckedAt = cached.checkedAt
+        package.deepFromCache = true
         package.deepProgress = 1
         package.deepPhase = nil
+    }
+
+    /// Number of cached conclusions, the file's on-disk size, and the oldest /
+    /// newest `checkedAt`. Used by the cache panel; never triggers a deep pass.
+    struct Stats: Sendable {
+        var count: Int
+        var bytes: Int64
+        var oldest: Date?
+        var newest: Date?
+    }
+
+    func stats() -> Stats {
+        let oldest: Date? = entries.values.map(\.checkedAt).min()
+        let newest: Date? = entries.values.map(\.checkedAt).max()
+        let bytes = (try? FileManager.default.attributesOfItem(atPath: storeURL.path)[.size])
+            .flatMap { ($0 as? NSNumber)?.int64Value } ?? 0
+        return Stats(count: entries.count, bytes: bytes, oldest: oldest, newest: newest)
+    }
+
+    /// Drops conclusions older than 90 days and keeps at most 400 newest
+    /// entries. Expensive checks are worth reusing, but the JSON must not grow
+    /// forever as libraries come and go.
+    @discardableResult
+    func prune() -> Int {
+        let cutoff = Date().addingTimeInterval(-90 * 24 * 60 * 60)
+        let expired = entries.values.filter { $0.checkedAt < cutoff }.count
+        var changed = expired > 0
+        entries = entries.filter { $0.value.checkedAt >= cutoff }
+
+        let limit = 400
+        if entries.count > limit {
+            let newest = entries
+                .sorted { $0.value.checkedAt > $1.value.checkedAt }
+                .prefix(limit)
+            entries = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
+            changed = true
+        }
+        if changed { persist() }
+        return expired
     }
 
     /// Drops every cached conclusion. Used when the keyset is removed, and as
@@ -199,10 +301,25 @@ final class DeepCheckCache {
         persist()
     }
 
-    /// Remove the cached conclusion for one package, so the next deep pass
-    /// re-checks it even if the fingerprint still matches.
-    func invalidate(fingerprint: PackageFingerprint) {
+    /// Remove every cached conclusion for one package: the current
+    /// fingerprint plus any older fingerprint of the same file. Without this,
+    /// an earlier conclusion can survive a file change and reappear in the
+    /// cache panel after the user chooses "forget this package".
+    func invalidate(fingerprint: PackageFingerprint, path: String? = nil) {
         entries.removeValue(forKey: fingerprint.cacheKey)
+        if let path {
+            entries = entries.filter { key, value in
+                guard let storedPath = value.sourcePath else {
+                    // 旧缓存没有路径，只能按同 size + 同条目表识别同一个包。
+                    let parts = key.split(separator: "|", maxSplits: 1,
+                                          omittingEmptySubsequences: false)
+                    return parts.count != 2
+                        || String(parts[0]) != String(fingerprint.size)
+                        || String(parts[1]).hasSuffix("|\(fingerprint.entryKey)") == false
+                }
+                return storedPath != path
+            }
+        }
         persist()
     }
 

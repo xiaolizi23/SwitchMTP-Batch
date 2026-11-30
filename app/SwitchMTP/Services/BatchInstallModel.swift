@@ -181,6 +181,18 @@ final class BatchInstallModel: ObservableObject {
         return pool.isEmpty ? packages : pool
     }
 
+    var deepPoolCount: Int { deepPool().count }
+
+    /// Packages in the current deep pool that have no conclusion yet. When this
+    /// is zero, a click on "深度检查" would re-read the whole pool, so the view
+    /// asks first.
+    var uncheckedDeepCount: Int { deepPool().filter { $0.deepState == .notRun }.count }
+
+    var deepPoolSizeText: String {
+        ByteCountFormatter.string(fromByteCount: deepPool().reduce(0) { $0 + $1.fileSize },
+                                  countStyle: .file)
+    }
+
     var passedCount: Int { packages.filter { $0.resolvedVerdict == .passed }.count }
     var unverifiedCount: Int { packages.filter { $0.resolvedVerdict == .unverified }.count }
     var cautionCount: Int { packages.filter { $0.resolvedVerdict == .caution }.count }
@@ -403,11 +415,11 @@ final class BatchInstallModel: ObservableObject {
     func clearAll() {
         scanToken?.cancel()
         scanToken = nil
-        // Clearing the list is the user's only "start over" gesture. The deep
-        // conclusions used to survive here and be re-applied after the next
-        // scan, which made the deep-check button permanently say "already
-        // checked". Drop them together with the rows.
-        DeepCheckCache.shared.invalidateAll()
+        // Clearing the list is a workspace gesture, not a cache purge. Deep
+        // conclusions live in DeepCheckCache keyed by file identity and are
+        // deliberately kept: re-importing the same unchanged files restores
+        // them instantly. The explicit "clear cache" action in the key panel
+        // is the only path that wipes them (besides a keyset change).
         deepRemainingJobs = []
         deepPendingJobs = []
         deepActiveIDs = []
@@ -839,9 +851,24 @@ final class BatchInstallModel: ObservableObject {
             packages[index].deepProgress = 0
             packages[index].deepPhase = nil
             packages[index].deepNCAs = []
+            packages[index].deepCheckedAt = nil
+            packages[index].deepFromCache = false
+            packages[index].notes = packages[index].report?.issues ?? []
         }
         DeepCheckCache.shared.invalidateAll()
         rebuildGroups()
+    }
+
+    /// Explicit "clear all deep-check records" from the key/cache panel.
+    /// This is the only list-level action that intentionally wipes conclusions;
+    /// clearing the list itself no longer does.
+    func clearDeepCheckRecords() {
+        guard !isDeepChecking else {
+            setBanner("请先暂停并等待当前深度检查结束，再清除记录。", isError: false)
+            return
+        }
+        invalidateDeepResults()
+        setBanner("已清除全部深度检查记录。", isError: false)
     }
 
     /// Fingerprint of the active keyset; cached conclusions derived under a
@@ -938,6 +965,8 @@ final class BatchInstallModel: ObservableObject {
                     package.deepState = .running
                     package.deepProgress = 0
                     package.deepPhase = "排队中"
+                    package.deepCheckedAt = nil
+                    package.deepFromCache = false
                 }
             }
             rebuildGroups()
@@ -1009,7 +1038,7 @@ final class BatchInstallModel: ObservableObject {
     func recheck(_ packages: [InstallPackage]) {
         for package in packages {
             if let fp = PackageFingerprint.make(for: package) {
-                DeepCheckCache.shared.invalidate(fingerprint: fp)
+                DeepCheckCache.shared.invalidate(fingerprint: fp, path: package.url.path)
             }
             updatePackage(id: package.id) { p in
                 p.deepState = .notRun
@@ -1017,9 +1046,34 @@ final class BatchInstallModel: ObservableObject {
                 p.deepPhase = nil
                 p.deepNCAs = []
                 p.displayVersion = nil
+                p.deepCheckedAt = nil
+                p.deepFromCache = false
+                p.notes = p.report?.issues ?? []
             }
         }
         rebuildGroups()
+    }
+
+    /// "Forget this package's conclusion" from the row menu. Unlike `recheck`,
+    /// it does not start a pass; it only removes the stored result so the next
+    /// scan or click has to verify the file again.
+    func forgetDeepCheck(_ package: InstallPackage) {
+        guard package.deepState != .running else { return }
+        if let fp = PackageFingerprint.make(for: package) {
+            DeepCheckCache.shared.invalidate(fingerprint: fp, path: package.url.path)
+        }
+        updatePackage(id: package.id) { p in
+            p.deepState = .notRun
+            p.deepProgress = 0
+            p.deepPhase = nil
+            p.deepNCAs = []
+            p.displayVersion = nil
+            p.deepCheckedAt = nil
+            p.deepFromCache = false
+            p.notes = p.report?.issues ?? []
+        }
+        rebuildGroups()
+        setBanner("已清除「\(displayTitle(for: package))」的深度检查结论。", isError: false)
     }
 
     /// The gate behind the "开始安装" button. The plan is built straight from
@@ -1054,6 +1108,8 @@ final class BatchInstallModel: ObservableObject {
                 package.deepState = .running
                 package.deepProgress = 0
                 package.deepPhase = "准备中"
+                package.deepCheckedAt = nil
+                package.deepFromCache = false
             }
         }
         let titleKeys = DeepCheckRunner.titleKeysURL(for: keysetPath)
@@ -1101,6 +1157,8 @@ final class BatchInstallModel: ObservableObject {
                             }
                             package.deepProgress = 1
                             package.deepPhase = nil
+                            package.deepCheckedAt = Date()
+                            package.deepFromCache = false
                             if let fp = PackageFingerprint.make(for: package) {
                                 DeepCheckCache.shared.store(
                                     state: result.state,
@@ -1109,6 +1167,7 @@ final class BatchInstallModel: ObservableObject {
                                     ncas: result.ncas,
                                     keyset: keysetFingerprint,
                                     displayVersion: result.displayVersion,
+                                    sourcePath: package.url.path,
                                     for: fp)
                             }
                         }
@@ -1129,6 +1188,8 @@ final class BatchInstallModel: ObservableObject {
                             package.deepState = .notRun
                             package.deepProgress = 0
                             package.deepPhase = nil
+                            package.deepCheckedAt = nil
+                            package.deepFromCache = false
                         }
                     }
                     self.deepRemainingJobs = left

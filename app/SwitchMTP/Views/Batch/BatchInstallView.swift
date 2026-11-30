@@ -65,6 +65,22 @@ struct BatchInstallSheet: View {
         return "checkmark.shield"
     }
 
+    /// When every package in the pool already has a conclusion, the header
+    /// button would otherwise re-read the whole library on a single click.
+    /// Cached conclusions are the reason that pass was skipped, so ask before
+    /// spending the I/O again.
+    private func confirmRecheckAll() {
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = "当前项目都已有深度检查结论"
+        alert.informativeText = "重新检查会忽略缓存，重新读取 \(model.deepPoolCount) 项（\(model.deepPoolSizeText)）并重新验签/哈希，可能耗时较长。\n\n只想查看已有结论的话，不需要重新检查。"
+        alert.addButton(withTitle: "重新检查全部")
+        alert.addButton(withTitle: "取消")
+        if alert.runModal() == .alertFirstButtonReturn {
+            model.runDeepCheck()
+        }
+    }
+
     /// Modal warning shown when opening the confirm sheet for titles whose
     /// signature/hash was never verified. Returns true only on confirmation.
     private func presentUnverifiedWarning(_ plan: InstallPlan) -> Bool {
@@ -175,6 +191,8 @@ struct BatchInstallSheet: View {
                     } else {
                         model.pauseDeepCheck()
                     }
+                } else if model.uncheckedDeepCount == 0 {
+                    confirmRecheckAll()
                 } else {
                     model.runDeepCheck()
                 }
@@ -885,6 +903,13 @@ struct BatchInstallSheet: View {
             Button("解包为 NSP…") { chooseUnpackDestination(for: package) }
         }
 
+        if package.deepState != .notRun && package.deepState != .running {
+            Button("忘记此包的深度检查结论") {
+                model.forgetDeepCheck(package)
+            }
+            .disabled(model.isDeepChecking)
+        }
+
         Divider()
 
         Button(role: .destructive) {
@@ -1112,6 +1137,12 @@ struct BatchInstallSheet: View {
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
+                    if package.deepFromCache, let at = package.deepCheckedAt {
+                        Label("复用 \(Self.deepTimestampFormatter.string(from: at)) 的深度检查结论",
+                              systemImage: "clock.arrow.circlepath")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 detailGrid(package)
@@ -1181,6 +1212,16 @@ struct BatchInstallSheet: View {
                 Divider()
 
                 HStack(spacing: 10) {
+                    if package.deepState != .notRun && package.deepState != .running {
+                        Button {
+                            model.forceDeepCheck([package])
+                        } label: {
+                            Label("重新深度检查", systemImage: "arrow.clockwise")
+                        }
+                        .controlSize(.small)
+                        .disabled(model.isScanning)
+                        .help("忽略缓存结论，重新读取这个包并验签/哈希。")
+                    }
                     if package.format == .nsz {
                         Button {
                             chooseUnpackDestination(for: package)
@@ -1242,6 +1283,11 @@ struct BatchInstallSheet: View {
             detailRow("TICKET", (package.report?.hasTicket ?? false) ? "有" : "无")
             detailRow("CNMT", (package.report?.hasCnmt ?? false) ? "有" : "无")
             detailRow("深度检查", deepCheckText(package))
+            if let at = package.deepCheckedAt {
+                detailRow("结论时间",
+                          Self.deepTimestampFormatter.string(from: at)
+                          + (package.deepFromCache ? "（缓存）" : ""))
+            }
         }
         .font(.system(size: 10))
     }
@@ -1549,6 +1595,13 @@ struct BatchInstallSheet: View {
         }
     }
 
+    private static let deepTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
     private func deepCheckText(_ package: InstallPackage) -> String {
         guard package.deepState == .running else { return package.deepState.displayName }
         let percent = Int((package.deepProgress * 100).rounded())
@@ -1728,6 +1781,14 @@ private extension NSView {
 struct KeySetPanel: View {
     @ObservedObject var model: BatchInstallModel
     let dismiss: () -> Void
+    @State private var cacheStats = DeepCheckCache.shared.stats()
+
+    private static let cacheDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -1784,6 +1845,47 @@ struct KeySetPanel: View {
                 bullet("检查期间会在临时目录放一份权限受限的密钥副本，结束即删。")
             }
 
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("深度检查记录").font(.system(size: 11, weight: .semibold))
+                    Spacer()
+                    Text("\(cacheStats.count) 条 · \(byteText(cacheStats.bytes))")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                if cacheStats.count == 0 {
+                    Text("暂无缓存结论。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                } else if let oldest = cacheStats.oldest {
+                    Text("最早一条：\(Self.cacheDateFormatter.string(from: oldest))。清空列表不会删除这些记录；文件变化、更换密钥或手动清除才会让结论失效。")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 10) {
+                    Button("清理过期记录") {
+                        let removed = DeepCheckCache.shared.prune()
+                        refreshCacheStats()
+                        model.setBanner(removed > 0
+                                        ? "已清理 \(removed) 条超过 90 天未使用的深度检查记录。"
+                                        : "没有需要清理的过期记录。",
+                                        isError: false)
+                    }
+                    .controlSize(.small)
+                    .disabled(cacheStats.count == 0)
+                    Button(role: .destructive) {
+                        confirmClearCache()
+                    } label: {
+                        Text("清除全部")
+                    }
+                    .controlSize(.small)
+                    .disabled(cacheStats.count == 0 || model.isDeepChecking)
+                }
+            }
+
             Spacer(minLength: 0)
 
             HStack {
@@ -1794,6 +1896,27 @@ struct KeySetPanel: View {
         }
         .padding(18)
         .frame(width: 460)
+        .onAppear { refreshCacheStats() }
+    }
+
+    private func refreshCacheStats() {
+        cacheStats = DeepCheckCache.shared.stats()
+    }
+
+    private func byteText(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    private func confirmClearCache() {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "清除全部深度检查记录？"
+        alert.informativeText = "只会删除本机保存的检查结论，不会删除游戏文件。下次检查会重新读取并验签/哈希。"
+        alert.addButton(withTitle: "清除全部")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        model.clearDeepCheckRecords()
+        refreshCacheStats()
     }
 
     private func bullet(_ text: String) -> some View {

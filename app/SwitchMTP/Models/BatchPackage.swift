@@ -263,6 +263,13 @@ struct InstallPackage: Identifiable, Sendable {
     var deepPhase: String? = nil
     /// Per-NCA outcome of the last deep pass, kept for the detail pane.
     var deepNCAs: [DeepVerifier.NCACheck] = []
+    /// When the current conclusion was produced. Restored from the on-disk
+    /// cache too, so the UI can say "this is from 21:12" rather than implying
+    /// the file was just re-read.
+    var deepCheckedAt: Date? = nil
+    /// True when the conclusion came back from `DeepCheckCache` instead of a
+    /// pass in this launch. Drives the "复用缓存" badge and nothing else.
+    var deepFromCache = false
     var notes: [CheckNote] = []
     var isSelected = false
     /// Handed to DBI by this run. Kept in the workspace so the user can still
