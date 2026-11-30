@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## 1.7.47 — 2026-11-30
+
+### 修复
+
+- **普通更新 NSP/NSZ 不再被写成「多内容包」**：1.7.46 的混合内容标识把
+  “深度检查里同时出现本体 NCA”当成了多包特征，但更新 CNMT 本身就会列一个
+  Program NCA，它的 NCA Title ID 看起来属于本体，于是所有更新包都被改成了
+  「多内容包」。现在只对卡带镜像（XCI/XCZ）显示「卡带完整包」；NSP/NSZ 仍按
+  容器类型显示「本体 / 更新 / DLC」。
+
 ## 1.7.46 — 2026-11-30
 
 ### 修复

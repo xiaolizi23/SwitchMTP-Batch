@@ -333,10 +333,16 @@ struct InstallPackage: Identifiable, Sendable {
     /// “本体” hides most of the file, while “更新” is simply wrong. Keep the
     /// badge honest without spending the whole row on three layer names — the
     /// detail pane already spells the bytes out.
+    ///
+    /// NSP/NSZ updates also expose a base-looking Program NCA during the deep
+    /// pass (the patch CNMT lists it as Program). Replacing their badge with a
+    /// container-level label made every update read “多内容包”, which told the
+    /// user less than “更新”. Only cartridge images get the combined badge;
+    /// every other container keeps its single authoritative type.
     var contentTypeLabel: String {
         let kinds = Set(contentLayers.map(\.kind))
-        if kinds.contains(.base), kinds.count >= 2 {
-            return format.isCartridgeImage ? "卡带完整包" : "多内容包"
+        if format.isCartridgeImage, kinds.contains(.base), kinds.count >= 2 {
+            return "卡带完整包"
         }
         return contentType.displayName
     }
